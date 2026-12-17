@@ -1,0 +1,6 @@
+{
+  "projects": {
+    "default": "brickvault-lego-2026",
+    "production": "brickvault-lego-2026"
+  }
+}

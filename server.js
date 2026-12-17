@@ -1,0 +1,533 @@
+import express from 'express';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const app = express();
+const PORT = Number(process.env.PORT) || 8080;
+const HOST = process.env.K_SERVICE ? '0.0.0.0' : '127.0.0.1';
+
+app.use(express.json());
+
+let comingSoonSeed = [];
+try {
+  const raw = fs.readFileSync(path.join(__dirname, 'src', 'data', 'comingSoonSets.json'), 'utf8');
+  comingSoonSeed = JSON.parse(raw);
+} catch {
+  comingSoonSeed = [];
+}
+
+const seedBySetNumber = new Map(comingSoonSeed.map((s) => [s.setNumber, s]));
+
+const COMING_SOON_WINDOW_DAYS = 90;
+const COMING_SOON_CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
+let comingSoonCache = null; // { windowStart, windowEnd, fetchedAt, data }
+let comingSoonInFlight = null;
+
+function formatUtcDate(d) {
+  return d.toISOString().slice(0, 10);
+}
+
+function getRollingWindow(days = COMING_SOON_WINDOW_DAYS) {
+  const now = new Date();
+  const startDate = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+  const endDate = new Date(startDate.getTime() + days * 86400000);
+  const windowStart = formatUtcDate(startDate);
+  const windowEnd = formatUtcDate(endDate);
+  const years = [];
+  for (let y = startDate.getUTCFullYear(); y <= endDate.getUTCFullYear(); y++) {
+    years.push(y);
+  }
+  return { windowStart, windowEnd, years };
+}
+
+function parseCsvLine(line) {
+  const fields = [];
+  let current = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (line[i + 1] === '"') {
+          current += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        current += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      fields.push(current);
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+  fields.push(current);
+  return fields;
+}
+
+function parseCsvRecords(csvText) {
+  const cleaned = String(csvText || '').replace(/^\uFEFF/, '');
+  const lines = cleaned.split(/\r?\n/).filter((l) => l.trim().length > 0);
+  if (lines.length < 2) return [];
+  const headers = parseCsvLine(lines[0]);
+  const records = [];
+  for (let i = 1; i < lines.length; i++) {
+    const values = parseCsvLine(lines[i]);
+    if (values.length < 5) continue;
+    const row = {};
+    for (let j = 0; j < headers.length; j++) {
+      row[headers[j]] = values[j] ?? '';
+    }
+    records.push(row);
+  }
+  return records;
+}
+
+function parseBricksetDate(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+  const datePart = s.split(' ')[0];
+  // Brickset CSV uses DD/MM/YYYY
+  const dmy = datePart.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+  if (dmy) return `${dmy[3]}-${dmy[2]}-${dmy[1]}`;
+  const ymd = datePart.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (ymd) return `${ymd[1]}-${ymd[2]}-${ymd[3]}`;
+  return null;
+}
+
+function normalizeBricksetTheme(rawTheme, setName = '') {
+  const t = String(rawTheme || '').trim();
+  const map = {
+    Botanicals: 'Botanical',
+    'Marvel Super Heroes': 'Marvel',
+    'DC Comics Super Heroes': 'DC',
+    Ninjago: 'NINJAGO',
+    'Creator 3-in-1': 'Creator 3-in-1',
+    Editions: /\bF1\b/i.test(setName) ? 'Editions F1' : 'Editions',
+  };
+  return map[t] || t || 'Other';
+}
+
+async function fetchBricksetYearCsv(year) {
+  const ua = 'BrickVault-Collector/1.0 (+https://brickvault-lego-240486710931.us-east1.run.app)';
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 12000);
+  try {
+    const pageResp = await fetch(`https://brickset.com/sets/year-${year}`, {
+      signal: controller.signal,
+      headers: { 'User-Agent': ua, Accept: 'text/html' },
+    });
+    if (!pageResp.ok) throw new Error(`Brickset page HTTP ${pageResp.status}`);
+    await pageResp.text();
+
+    const setCookies =
+      typeof pageResp.headers.getSetCookie === 'function'
+        ? pageResp.headers.getSetCookie()
+        : [pageResp.headers.get('set-cookie')].filter(Boolean);
+    const cookieHeader = setCookies
+      .map((c) => String(c).split(';')[0].trim())
+      .filter(Boolean)
+      .join('; ');
+
+    const csvResp = await fetch('https://brickset.com/exportscripts/sets/list', {
+      signal: controller.signal,
+      headers: {
+        'User-Agent': ua,
+        Accept: 'text/csv,*/*',
+        ...(cookieHeader ? { Cookie: cookieHeader } : {}),
+      },
+    });
+    if (!csvResp.ok) throw new Error(`Brickset CSV HTTP ${csvResp.status}`);
+    const csvText = await csvResp.text();
+    clearTimeout(timeout);
+    return parseCsvRecords(csvText);
+  } catch (err) {
+    clearTimeout(timeout);
+    throw err;
+  }
+}
+
+async function scanLiveComingSoon(forceRefresh = false) {
+  const { windowStart, windowEnd, years } = getRollingWindow(COMING_SOON_WINDOW_DAYS);
+
+  if (
+    !forceRefresh &&
+    comingSoonCache &&
+    comingSoonCache.windowStart === windowStart &&
+    comingSoonCache.windowEnd === windowEnd &&
+    Date.now() - comingSoonCache.fetchedAt < COMING_SOON_CACHE_TTL_MS
+  ) {
+    return comingSoonCache.data;
+  }
+
+  if (comingSoonInFlight) return comingSoonInFlight;
+
+  comingSoonInFlight = (async () => {
+    try {
+      const settled = await Promise.allSettled(years.map((y) => fetchBricksetYearCsv(y)));
+      const fulfilled = settled.filter((r) => r.status === 'fulfilled');
+      if (fulfilled.length === 0) {
+        const firstErr = settled.find((r) => r.status === 'rejected');
+        throw firstErr?.reason || new Error('All Brickset year fetches failed');
+      }
+      const allRows = fulfilled.flatMap((r) => r.value);
+      const seen = new Set();
+      const liveSets = [];
+
+      for (const row of allRows) {
+        const number = String(row.Number || '').trim();
+        const variant = String(row.Variant || '1').trim() || '1';
+        if (!number) continue;
+
+        const releaseDate = parseBricksetDate(row.LaunchDate);
+        if (!releaseDate || releaseDate < windowStart || releaseDate > windowEnd) continue;
+
+        const retailPrice = Number.parseFloat(row.USRetailPrice);
+        const minAge = Number.parseInt(row.AgeMin, 10);
+        if (!Number.isFinite(retailPrice) || retailPrice <= 50) continue;
+        if (!Number.isFinite(minAge) || minAge < 12) continue;
+
+        const setNumber = `${number}-${variant}`;
+        if (seen.has(setNumber)) continue;
+        seen.add(setNumber);
+
+        const name = String(row.SetName || setNumber).trim();
+        const theme = normalizeBricksetTheme(row.Theme, name);
+        const partCount = Number.parseInt(row.Pieces, 10) || 0;
+        const imageFilename = String(row.ImageFilename || '').trim();
+        const availability = String(row.Availability || '').trim();
+        const subtheme = String(row.Subtheme || '').trim();
+
+        const seedMatch = seedBySetNumber.get(setNumber);
+        const imageUrl = imageFilename
+          ? `https://images.brickset.com/sets/images/${encodeURIComponent(imageFilename)}.jpg`
+          : seedMatch?.imageUrl || '';
+
+        const fallbackNoteParts = [];
+        if (subtheme && subtheme.toLowerCase() !== theme.toLowerCase()) {
+          fallbackNoteParts.push(subtheme);
+        }
+        if (availability) {
+          fallbackNoteParts.push(availability);
+        }
+
+        liveSets.push({
+          setNumber,
+          name,
+          theme,
+          releaseDate: seedMatch?.releaseDate && seedMatch.releaseDate >= windowStart && seedMatch.releaseDate <= windowEnd
+            ? seedMatch.releaseDate
+            : releaseDate,
+          ...(seedMatch?.insidersDate ? { insidersDate: seedMatch.insidersDate } : {}),
+          retailPrice,
+          partCount,
+          ageRating: `${minAge}+`,
+          minAge,
+          status: seedMatch?.status || 'coming_soon',
+          notes: seedMatch?.notes || (fallbackNoteParts.length ? `${fallbackNoteParts.join(' · ')}.` : ''),
+          imageUrl,
+          legoUrl: `https://www.lego.com/en-us/search?q=${encodeURIComponent(number)}`,
+        });
+      }
+
+      liveSets.sort((a, b) => {
+        if (a.releaseDate !== b.releaseDate) return a.releaseDate.localeCompare(b.releaseDate);
+        return b.retailPrice - a.retailPrice;
+      });
+
+      const payload = {
+        source: 'live',
+        syncedAt: new Date().toISOString(),
+        windowStart,
+        windowEnd,
+        windowDays: COMING_SOON_WINDOW_DAYS,
+        yearsScanned: years,
+        totalCatalogScanned: allRows.length,
+        filters: { minPriceExclusive: 50, minAge: 12, days: COMING_SOON_WINDOW_DAYS },
+        count: liveSets.length,
+        sets: liveSets,
+      };
+
+      comingSoonCache = {
+        windowStart,
+        windowEnd,
+        fetchedAt: Date.now(),
+        data: payload,
+      };
+      return payload;
+    } catch (err) {
+      console.error('Live Brickset scan failed, falling back to cached/seed data:', err?.message || err);
+      if (comingSoonCache?.data) {
+        return { ...comingSoonCache.data, source: 'cached' };
+      }
+      const fallbackSets = comingSoonSeed
+        .filter(
+          (s) =>
+            typeof s.releaseDate === 'string' &&
+            s.releaseDate >= windowStart &&
+            s.releaseDate <= windowEnd &&
+            Number(s.retailPrice) > 50 &&
+            Number(s.minAge) >= 12
+        )
+        .sort((a, b) => {
+          if (a.releaseDate !== b.releaseDate) return a.releaseDate.localeCompare(b.releaseDate);
+          return Number(b.retailPrice) - Number(a.retailPrice);
+        });
+
+      return {
+        source: 'fallback',
+        syncedAt: new Date().toISOString(),
+        windowStart,
+        windowEnd,
+        windowDays: COMING_SOON_WINDOW_DAYS,
+        yearsScanned: years,
+        totalCatalogScanned: comingSoonSeed.length,
+        filters: { minPriceExclusive: 50, minAge: 12, days: COMING_SOON_WINDOW_DAYS },
+        count: fallbackSets.length,
+        sets: fallbackSets,
+      };
+    } finally {
+      comingSoonInFlight = null;
+    }
+  })();
+
+  return comingSoonInFlight;
+}
+
+app.get('/api/health', (_req, res) => {
+  res.json({ status: 'ok', service: 'brickvault-lego' });
+});
+
+app.get('/api/coming-soon', async (req, res) => {
+  const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+  const payload = await scanLiveComingSoon(forceRefresh);
+  res.setHeader('Cache-Control', 'no-cache');
+  res.json(payload);
+});
+
+async function fetchRebrickableMetadata(rawSetNum) {
+  const clean = String(rawSetNum || '').trim();
+  if (!/^[A-Za-z0-9-]{2,20}$/.test(clean)) return null;
+  const normalized = clean.includes('-') ? clean : `${clean}-1`;
+
+  const url = `https://rebrickable.com/sets/${encodeURIComponent(normalized)}/`;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 5000);
+  try {
+    const resp = await fetch(url, {
+      signal: controller.signal,
+      headers: { 'User-Agent': 'BrickVault-Collector/1.0' },
+    });
+    clearTimeout(timeout);
+    if (!resp.ok) return null;
+
+    const html = await resp.text();
+    const ogTitle = html.match(/<meta\s+property="og:title"\s+content="([^"]+)"/i)?.[1] || '';
+    const ogImage = html.match(/<meta\s+property="og:image"\s+content="([^"]+)"/i)?.[1] || '';
+    const ogDesc = html.match(/<meta\s+property="og:description"\s+content="([^"]+)"/i)?.[1] || '';
+
+    const name = ogTitle
+      .replace(/^LEGO\s+Set\s+[A-Za-z0-9-]+\s+/i, '')
+      .replace(/\s*\(\d{4}[^)]*\)\s*$/, '')
+      .replace(/\s*-\s*Rebrickable$/i, '')
+      .trim();
+
+    const yearMatch = ogTitle.match(/\((\d{4})\s*([^)]*)\)/);
+    const year = yearMatch ? Number(yearMatch[1]) : new Date().getFullYear();
+    const theme = yearMatch && yearMatch[2] ? yearMatch[2].trim() : 'Other';
+    const partsMatch =
+      html.match(/(\d[\d,]*)\s*parts/i) || ogDesc.match(/(\d[\d,]*)\s*parts/i);
+    const partCount = partsMatch ? Number(partsMatch[1].replace(/,/g, '')) : 0;
+
+    return {
+      setNumber: normalized,
+      name: name || normalized,
+      year,
+      theme,
+      partCount,
+      imageUrl: ogImage,
+      setUrl: url,
+    };
+  } catch {
+    clearTimeout(timeout);
+    return null;
+  }
+}
+
+function isAllowedLegoHost(hostname) {
+  const h = String(hostname || '').toLowerCase();
+  return h === 'lego.com' || h.endsWith('.lego.com');
+}
+
+function extractSetNumberFromText(text) {
+  const s = String(text || '');
+  // Match common LEGO URL patterns like /product/concorde-10318, /building-instructions/10318, ?set=10318, /sets/10318-1
+  const patterns = [
+    /(?:product\/[a-z0-9-]+-|building-instructions\/|sets\/|set=|productId=|item=|\/bi\/)(\d{4,6})(?:-\d)?/i,
+    /\bLEGO[^0-9]{0,24}#?(\d{4,6})\b/i,
+    /\b(10\d{3}|11\d{3}|21\d{3}|31\d{3}|40\d{3}|41\d{3}|42\d{3}|43\d{3}|60\d{3}|71\d{3}|72\d{3}|75\d{3}|76\d{3}|77\d{3}|92\d{3})\b/,
+  ];
+  for (const rx of patterns) {
+    const m = s.match(rx);
+    if (m && m[1]) return m[1];
+  }
+  return null;
+}
+
+/**
+ * Lookup LEGO set metadata by set number.
+ */
+app.get('/api/lookup-set/:setNum', async (req, res) => {
+  const raw = String(req.params.setNum || '').trim();
+  if (!/^[A-Za-z0-9-]{2,20}$/.test(raw)) {
+    return res.status(400).json({ error: 'Invalid set number format' });
+  }
+  const meta = await fetchRebrickableMetadata(raw);
+  if (!meta) {
+    const normalized = raw.includes('-') ? raw : `${raw}-1`;
+    return res.status(404).json({ error: 'Set not found online', setNumber: normalized });
+  }
+  return res.json(meta);
+});
+
+/**
+ * Resolve a scanned LEGO instruction manual QR code URL, box UPC/EAN barcode, or set number.
+ * Preserves any scanned official LEGO URL as insidersUrl for 1-tap Insiders points registration.
+ */
+app.post('/api/resolve-scan', async (req, res) => {
+  const rawCode = String(req.body?.code || '').trim();
+  if (!rawCode || rawCode.length > 1000) {
+    return res.status(400).json({ error: 'Invalid scan payload' });
+  }
+
+  let detectedSetNum = null;
+  let insidersUrl = null;
+  let scanType = 'unknown';
+
+  // Case 1: Official LEGO QR code URL
+  if (/^https?:\/\//i.test(rawCode)) {
+    try {
+      const parsed = new URL(rawCode);
+      if (isAllowedLegoHost(parsed.hostname)) {
+        scanType = 'lego_qr';
+        insidersUrl = rawCode;
+        detectedSetNum = extractSetNumberFromText(rawCode);
+
+        // Follow LEGO QR short-link redirect on server to uncover the product/set number
+        if (!detectedSetNum) {
+          const controller = new AbortController();
+          const timeout = setTimeout(() => controller.abort(), 5500);
+          try {
+            const resp = await fetch(rawCode, {
+              redirect: 'follow',
+              signal: controller.signal,
+              headers: {
+                'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15',
+                Accept: 'text/html,application/xhtml+xml',
+              },
+            });
+            clearTimeout(timeout);
+            detectedSetNum = extractSetNumberFromText(resp.url);
+            if (!detectedSetNum && resp.ok) {
+              const html = (await resp.text()).slice(0, 60000);
+              const title = html.match(/<title[^>]*>([^<]+)<\/title>/i)?.[1] || '';
+              const ogTitle = html.match(/<meta\s+property="og:title"\s+content="([^"]+)"/i)?.[1] || '';
+              detectedSetNum =
+                extractSetNumberFromText(ogTitle) ||
+                extractSetNumberFromText(title) ||
+                extractSetNumberFromText(html);
+            }
+          } catch {
+            clearTimeout(timeout);
+          }
+        }
+      } else {
+        // Non-LEGO URL (e.g. Rebrickable/Brickset QR)
+        scanType = 'url';
+        detectedSetNum = extractSetNumberFromText(rawCode);
+      }
+    } catch {
+      // Malformed URL — fall through
+    }
+  }
+
+  // Case 2: Box UPC/EAN barcode (8-14 digits)
+  if (!detectedSetNum && /^\d{8,14}$/.test(rawCode)) {
+    scanType = 'barcode';
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 5000);
+    try {
+      const resp = await fetch(
+        `https://api.upcitemdb.com/prod/trial/lookup?upc=${encodeURIComponent(rawCode)}`,
+        {
+          signal: controller.signal,
+          headers: { 'User-Agent': 'BrickVault-Collector/1.0' },
+        }
+      );
+      clearTimeout(timeout);
+      if (resp.ok) {
+        const json = await resp.json();
+        const item = Array.isArray(json?.items) ? json.items[0] : null;
+        if (item) {
+          const combined = `${item.title || ''} ${item.model || ''} ${item.description || ''}`;
+          detectedSetNum = extractSetNumberFromText(combined);
+        }
+      }
+    } catch {
+      clearTimeout(timeout);
+    }
+  }
+
+  // Case 3: Direct set number (e.g. 10318 or 10318-1)
+  if (!detectedSetNum && /^\d{4,6}(-\d)?$/.test(rawCode)) {
+    scanType = 'set_number';
+    detectedSetNum = rawCode;
+  }
+
+  let metadata = null;
+  if (detectedSetNum) {
+    metadata = await fetchRebrickableMetadata(detectedSetNum);
+  }
+
+  return res.json({
+    rawCode,
+    scanType,
+    insidersUrl,
+    setNumber: metadata?.setNumber || (detectedSetNum ? (detectedSetNum.includes('-') ? detectedSetNum : `${detectedSetNum}-1`) : null),
+    metadata,
+  });
+});
+
+const distDir = path.join(__dirname, 'dist');
+app.use(
+  '/assets',
+  express.static(path.join(distDir, 'assets'), { maxAge: '1y', immutable: true })
+);
+app.use(
+  express.static(distDir, {
+    index: false,
+    setHeaders: (res) => {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    },
+  })
+);
+
+app.get('*', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+  res.sendFile(path.join(distDir, 'index.html'));
+});
+
+app.listen(PORT, HOST, () => {
+  console.log(`BrickVault listening at http://localhost:${PORT}`);
+});

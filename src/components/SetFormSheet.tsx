@@ -1,0 +1,601 @@
+import React, { useEffect, useState } from 'react';
+import { ExternalLink, Loader2, QrCode, Search, Sparkles, X } from 'lucide-react';
+import { LegoSet, ScanLookupResult, UpcomingLegoSet } from '../types';
+
+interface SetFormSheetProps {
+  initial?: LegoSet | null;
+  scanResult?: ScanLookupResult | null;
+  upcomingPrefill?: UpcomingLegoSet | null;
+  onOpenScanner?: () => void;
+  onClose: () => void;
+  onSave: (
+    data: Omit<LegoSet, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>,
+    existingId?: string,
+    insidersUrl?: string | null
+  ) => Promise<boolean>;
+}
+
+const THEMES = [
+  'Icons',
+  'Technic',
+  'Star Wars',
+  'Star Wars UCS',
+  'Ideas',
+  'Creator Expert',
+  'Creator 3-in-1',
+  'Super Mario',
+  'Harry Potter',
+  'Art',
+  'Architecture',
+  'City',
+  'Botanical',
+  'Disney',
+  'Speed Champions',
+  'NINJAGO',
+  'Marvel',
+  'DC',
+  'Fortnite',
+  'Editions F1',
+  'Promotional',
+  'Other',
+];
+
+const STORAGES = ['Display', 'Bags', 'Container', 'Deep Storage', 'Unassigned'];
+
+export const SetFormSheet: React.FC<SetFormSheetProps> = ({
+  initial,
+  scanResult,
+  upcomingPrefill,
+  onOpenScanner,
+  onClose,
+  onSave,
+}) => {
+  const [setNumber, setSetNumber] = useState(
+    initial?.setNumber ||
+      upcomingPrefill?.setNumber ||
+      scanResult?.metadata?.setNumber ||
+      scanResult?.setNumber ||
+      ''
+  );
+  const [name, setName] = useState(
+    initial?.name || upcomingPrefill?.name || scanResult?.metadata?.name || ''
+  );
+  const [year, setYear] = useState(
+    String(
+      initial?.year ||
+        (upcomingPrefill?.releaseDate ? Number(upcomingPrefill.releaseDate.slice(0, 4)) : null) ||
+        scanResult?.metadata?.year ||
+        new Date().getFullYear()
+    )
+  );
+  const [partCount, setPartCount] = useState(
+    String(initial?.partCount ?? upcomingPrefill?.partCount ?? scanResult?.metadata?.partCount ?? '')
+  );
+  const [theme, setTheme] = useState(
+    initial?.theme ||
+      (upcomingPrefill?.theme && THEMES.includes(upcomingPrefill.theme)
+        ? upcomingPrefill.theme
+        : null) ||
+      (scanResult?.metadata?.theme && THEMES.includes(scanResult.metadata.theme)
+        ? scanResult.metadata.theme
+        : 'Icons')
+  );
+  const [quantity, setQuantity] = useState(String(initial?.quantity || 1));
+  const [actuallyPaid, setActuallyPaid] = useState(
+    initial?.actuallyPaid !== null && initial?.actuallyPaid !== undefined
+      ? String(initial.actuallyPaid)
+      : ''
+  );
+  const [retailPrice, setRetailPrice] = useState(
+    String(initial?.retailPrice ?? upcomingPrefill?.retailPrice ?? '')
+  );
+  const [marketValueUsed, setMarketValueUsed] = useState(
+    String(initial?.marketValueUsed ?? '')
+  );
+  const [marketValueSealed, setMarketValueSealed] = useState(
+    String(initial?.marketValueSealed ?? upcomingPrefill?.retailPrice ?? '')
+  );
+  const [storageMedium, setStorageMedium] = useState(
+    initial?.storageMedium || 'Bags'
+  );
+  const [purchaseDate, setPurchaseDate] = useState(
+    initial?.purchaseDate || (scanResult ? new Date().toISOString().slice(0, 10) : '')
+  );
+  const [buildTime, setBuildTime] = useState(initial?.buildTime || '');
+  const [models, setModels] = useState(
+    initial?.models !== null && initial?.models !== undefined ? String(initial.models) : ''
+  );
+  const [sections, setSections] = useState(
+    initial?.sections !== null && initial?.sections !== undefined ? String(initial.sections) : ''
+  );
+  const [steps, setSteps] = useState(
+    initial?.steps !== null && initial?.steps !== undefined ? String(initial.steps) : ''
+  );
+  const [books, setBooks] = useState(
+    initial?.books !== null && initial?.books !== undefined ? String(initial.books) : ''
+  );
+  const [haveBox, setHaveBox] = useState(initial?.haveBox ?? true);
+  const [retired, setRetired] = useState(initial?.retired ?? false);
+  const [repetitiveness, setRepetitiveness] = useState(initial?.repetitiveness || '');
+  const [ageRating, setAgeRating] = useState(
+    initial?.ageRating || upcomingPrefill?.ageRating || '18+'
+  );
+  const [notes, setNotes] = useState(
+    initial?.notes ||
+      (upcomingPrefill ? `Releases ${upcomingPrefill.releaseDate}. ${upcomingPrefill.notes}` : '')
+  );
+  const [imageUrl, setImageUrl] = useState(
+    initial?.imageUrl || upcomingPrefill?.imageUrl || scanResult?.metadata?.imageUrl || ''
+  );
+  const [setUrl, setSetUrl] = useState(
+    initial?.setUrl || upcomingPrefill?.legoUrl || scanResult?.metadata?.setUrl || ''
+  );
+  const [insidersUrl, setInsidersUrl] = useState<string | null>(
+    scanResult?.insidersUrl || null
+  );
+
+  const [lookingUp, setLookingUp] = useState(false);
+  const [lookupMsg, setLookupMsg] = useState(() => {
+    if (upcomingPrefill) {
+      return `Pre-filled from Coming Soon (releases ${upcomingPrefill.releaseDate}).`;
+    }
+    if (!scanResult) return '';
+    if (scanResult.metadata) {
+      return `Scanned & auto-filled ${scanResult.metadata.name} (${scanResult.metadata.setNumber})`;
+    }
+    if (scanResult.insidersUrl) {
+      return 'Manual QR scanned! Enter the 5-digit set number & tap Auto-Fill — your Insiders link is saved.';
+    }
+    if (scanResult.setNumber) {
+      return `Detected set ${scanResult.setNumber}. Tap Auto-Fill or complete details below.`;
+    }
+    return `Scanned code (${scanResult.rawCode}). Enter the set number below to auto-fill.`;
+  });
+  const [saving, setSaving] = useState(false);
+
+  // Sync if a new scanResult arrives while the form is open
+  useEffect(() => {
+    if (!scanResult) return;
+    if (scanResult.metadata?.setNumber || scanResult.setNumber) {
+      setSetNumber(scanResult.metadata?.setNumber || scanResult.setNumber || '');
+    }
+    if (scanResult.metadata?.name) setName(scanResult.metadata.name);
+    if (scanResult.metadata?.year) setYear(String(scanResult.metadata.year));
+    if (scanResult.metadata?.partCount) setPartCount(String(scanResult.metadata.partCount));
+    if (scanResult.metadata?.theme && THEMES.includes(scanResult.metadata.theme)) {
+      setTheme(scanResult.metadata.theme);
+    }
+    if (scanResult.metadata?.imageUrl) setImageUrl(scanResult.metadata.imageUrl);
+    if (scanResult.metadata?.setUrl) setSetUrl(scanResult.metadata.setUrl);
+    if (scanResult.insidersUrl) setInsidersUrl(scanResult.insidersUrl);
+  }, [scanResult]);
+
+  const handleLookup = async () => {
+    const clean = setNumber.trim();
+    if (!clean) return;
+    setLookingUp(true);
+    setLookupMsg('');
+    try {
+      const resp = await fetch(`/api/lookup-set/${encodeURIComponent(clean)}`);
+      if (!resp.ok) {
+        setLookupMsg('No online match found — enter details manually below.');
+      } else {
+        const data = await resp.json();
+        setSetNumber(data.setNumber || clean);
+        if (data.name) setName(data.name);
+        if (data.year) setYear(String(data.year));
+        if (data.partCount) setPartCount(String(data.partCount));
+        if (data.theme && THEMES.includes(data.theme)) setTheme(data.theme);
+        if (data.imageUrl) setImageUrl(data.imageUrl);
+        if (data.setUrl) setSetUrl(data.setUrl);
+        setLookupMsg(`Auto-filled ${data.name || clean}`);
+      }
+    } catch {
+      setLookupMsg('Could not reach lookup service — enter details manually.');
+    } finally {
+      setLookingUp(false);
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanNum = setNumber.trim();
+    if (!/^[A-Za-z0-9-]+$/.test(cleanNum)) {
+      setLookupMsg('Set number may only contain letters, numbers, and hyphens (e.g. 10318-1).');
+      return;
+    }
+    if (!name.trim()) return;
+
+    setSaving(true);
+    const retail = Number(retailPrice) || 0;
+    const paid = actuallyPaid.trim() === '' ? null : Number(actuallyPaid);
+    const used = marketValueUsed.trim() === '' ? Math.round(retail * 0.85) : Number(marketValueUsed);
+    const sealed = marketValueSealed.trim() === '' ? retail : Number(marketValueSealed);
+
+    const ok = await onSave(
+      {
+        setNumber: cleanNum,
+        name: name.trim(),
+        year: Number(year) || new Date().getFullYear(),
+        partCount: Number(partCount) || 0,
+        theme,
+        quantity: Math.max(1, Number(quantity) || 1),
+        actuallyPaid: paid !== null && Number.isFinite(paid) ? paid : null,
+        retailPrice: retail,
+        marketValueUsed: Number.isFinite(used) ? used : 0,
+        marketValueSealed: Number.isFinite(sealed) ? sealed : 0,
+        condition: storageMedium === 'Display' ? 'Displayed' : 'Built/Complete',
+        storageMedium,
+        purchaseDate: purchaseDate.trim(),
+        purchaseApproxDate: initial?.purchaseApproxDate || '',
+        buildTime: buildTime.trim(),
+        buildMinutes: null,
+        models: models.trim() === '' ? null : Number(models),
+        sections: sections.trim() === '' ? null : Number(sections),
+        steps: steps.trim() === '' ? null : Number(steps),
+        books: books.trim() === '' ? null : Number(books),
+        haveBox,
+        repetitiveness,
+        ageRating: ageRating.trim(),
+        retired,
+        notes: notes.trim(),
+        imageUrl: imageUrl.trim(),
+        setUrl: setUrl.trim() || `https://rebrickable.com/sets/${cleanNum}/`,
+      },
+      initial?.id,
+      insidersUrl
+    );
+    setSaving(false);
+    if (ok) onClose();
+  };
+
+  return (
+    <div className="sheet-backdrop" onClick={onClose} role="dialog" aria-modal="true">
+      <div className="sheet-panel" onClick={(e) => e.stopPropagation()}>
+        <div className="sheet-handle" />
+        <div className="sheet-header">
+          <h2 className="sheet-title">{initial ? `Edit ${initial.setNumber}` : 'Add LEGO Set'}</h2>
+          <div style={{ display: 'flex', gap: 8 }}>
+            {!initial && onOpenScanner && (
+              <button
+                type="button"
+                className="btn-secondary"
+                style={{ padding: '6px 11px', fontSize: 12.5 }}
+                onClick={onOpenScanner}
+              >
+                <QrCode size={15} /> Scan QR
+              </button>
+            )}
+            <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}>
+              <X size={18} />
+            </button>
+          </div>
+        </div>
+
+        <form className="sheet-body" onSubmit={handleSubmit}>
+          <div className="form-grid">
+            {insidersUrl && (
+              <div className="insiders-card">
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+                  <Sparkles size={16} color="var(--brick-gold)" />
+                  <strong style={{ fontSize: 13.5 }}>LEGO Insiders QR Captured</strong>
+                </div>
+                <div style={{ fontSize: 12.5, color: 'var(--ink-secondary)', marginBottom: 10 }}>
+                  Save this set to your vault, then tap below to open LEGO and claim your 20 Insiders points with the exact QR code you scanned.
+                </div>
+                <a
+                  href={insidersUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="btn-secondary"
+                  style={{ textDecoration: 'none', width: '100%' }}
+                >
+                  Open in LEGO to Claim 20 Insiders Points <ExternalLink size={14} />
+                </a>
+              </div>
+            )}
+
+            <div className="field">
+              <label htmlFor="f-setnum">LEGO Set Number *</label>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <input
+                  id="f-setnum"
+                  type="text"
+                  placeholder="e.g. 10318-1"
+                  value={setNumber}
+                  onChange={(e) => setSetNumber(e.target.value)}
+                  required
+                  maxLength={32}
+                  style={{ flex: 1 }}
+                />
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  disabled={lookingUp || !setNumber.trim()}
+                  onClick={handleLookup}
+                >
+                  {lookingUp ? <Loader2 size={15} className="spin" /> : <Search size={15} />}
+                  Auto-Fill
+                </button>
+              </div>
+              {lookupMsg && (
+                <div style={{ fontSize: 12, color: 'var(--brick-blue)', fontWeight: 600 }}>
+                  {lookupMsg}
+                </div>
+              )}
+            </div>
+
+            <div className="field">
+              <label htmlFor="f-name">Set Name *</label>
+              <input
+                id="f-name"
+                type="text"
+                placeholder="e.g. Concorde"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                required
+                maxLength={160}
+              />
+            </div>
+
+            <div className="form-row-2">
+              <div className="field">
+                <label htmlFor="f-theme">Theme</label>
+                <select id="f-theme" value={theme} onChange={(e) => setTheme(e.target.value)}>
+                  {THEMES.map((t) => (
+                    <option key={t} value={t}>
+                      {t}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="field">
+                <label htmlFor="f-storage">Storage Medium</label>
+                <select
+                  id="f-storage"
+                  value={storageMedium}
+                  onChange={(e) => setStorageMedium(e.target.value)}
+                >
+                  {STORAGES.map((st) => (
+                    <option key={st} value={st}>
+                      {st}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="form-row-2">
+              <div className="field">
+                <label htmlFor="f-year">Release Year</label>
+                <input
+                  id="f-year"
+                  type="number"
+                  min={1950}
+                  max={2035}
+                  value={year}
+                  onChange={(e) => setYear(e.target.value)}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="f-parts">Piece Count</label>
+                <input
+                  id="f-parts"
+                  type="number"
+                  min={0}
+                  value={partCount}
+                  onChange={(e) => setPartCount(e.target.value)}
+                />
+              </div>
+            </div>
+
+            <div className="form-row-2">
+              <div className="field">
+                <label htmlFor="f-paid">Actually Paid ($)</label>
+                <input
+                  id="f-paid"
+                  type="number"
+                  step="0.01"
+                  min={0}
+                  placeholder="Blank if unknown, 0 for gift"
+                  value={actuallyPaid}
+                  onChange={(e) => setActuallyPaid(e.target.value)}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="f-retail">Retail MSRP ($)</label>
+                <input
+                  id="f-retail"
+                  type="number"
+                  step="0.01"
+                  min={0}
+                  placeholder="199.99"
+                  value={retailPrice}
+                  onChange={(e) => setRetailPrice(e.target.value)}
+                />
+              </div>
+            </div>
+
+            <div className="form-row-2">
+              <div className="field">
+                <label htmlFor="f-used">Est. Value Built/Used ($)</label>
+                <input
+                  id="f-used"
+                  type="number"
+                  step="0.01"
+                  min={0}
+                  placeholder="Auto from MSRP if blank"
+                  value={marketValueUsed}
+                  onChange={(e) => setMarketValueUsed(e.target.value)}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="f-sealed">Est. Value New/Sealed ($)</label>
+                <input
+                  id="f-sealed"
+                  type="number"
+                  step="0.01"
+                  min={0}
+                  placeholder="Auto from MSRP if blank"
+                  value={marketValueSealed}
+                  onChange={(e) => setMarketValueSealed(e.target.value)}
+                />
+              </div>
+            </div>
+
+            <div className="form-row-2">
+              <div className="field">
+                <label htmlFor="f-date">Purchase Date</label>
+                <input
+                  id="f-date"
+                  type="date"
+                  value={purchaseDate}
+                  onChange={(e) => setPurchaseDate(e.target.value)}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="f-qty">Quantity</label>
+                <input
+                  id="f-qty"
+                  type="number"
+                  min={1}
+                  max={999}
+                  value={quantity}
+                  onChange={(e) => setQuantity(e.target.value)}
+                />
+              </div>
+            </div>
+
+            <div className="form-row-2">
+              <div className="field">
+                <label htmlFor="f-bt">Build Time (H:MM:SS)</label>
+                <input
+                  id="f-bt"
+                  type="text"
+                  placeholder="e.g. 4:15:00"
+                  value={buildTime}
+                  onChange={(e) => setBuildTime(e.target.value)}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="f-rep">Repetitiveness</label>
+                <select
+                  id="f-rep"
+                  value={repetitiveness}
+                  onChange={(e) => setRepetitiveness(e.target.value)}
+                >
+                  <option value="">Not rated</option>
+                  <option value="None">None</option>
+                  <option value="Minor">Minor</option>
+                  <option value="Moderate">Moderate</option>
+                  <option value="Severe">Severe</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="form-row-2">
+              <div className="field">
+                <label htmlFor="f-steps">Steps / Books</label>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <input
+                    id="f-steps"
+                    type="number"
+                    min={0}
+                    placeholder="Steps"
+                    value={steps}
+                    onChange={(e) => setSteps(e.target.value)}
+                  />
+                  <input
+                    type="number"
+                    min={0}
+                    placeholder="Books"
+                    value={books}
+                    onChange={(e) => setBooks(e.target.value)}
+                  />
+                </div>
+              </div>
+              <div className="field">
+                <label htmlFor="f-sections">Models / Sections</label>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <input
+                    type="number"
+                    min={0}
+                    placeholder="Models"
+                    value={models}
+                    onChange={(e) => setModels(e.target.value)}
+                  />
+                  <input
+                    id="f-sections"
+                    type="number"
+                    min={0}
+                    placeholder="Bags"
+                    value={sections}
+                    onChange={(e) => setSections(e.target.value)}
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="form-row-2">
+              <div className="field">
+                <label htmlFor="f-age">Age Rating</label>
+                <input
+                  id="f-age"
+                  type="text"
+                  placeholder="18+"
+                  value={ageRating}
+                  onChange={(e) => setAgeRating(e.target.value)}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="f-img">Image URL (optional)</label>
+                <input
+                  id="f-img"
+                  type="url"
+                  placeholder="https://..."
+                  value={imageUrl}
+                  onChange={(e) => setImageUrl(e.target.value)}
+                />
+              </div>
+            </div>
+
+            <div className="form-row-2">
+              <label className="toggle-row" style={{ cursor: 'pointer' }}>
+                <span style={{ fontWeight: 700, fontSize: 13.5 }}>Have Box?</span>
+                <input
+                  type="checkbox"
+                  checked={haveBox}
+                  onChange={(e) => setHaveBox(e.target.checked)}
+                />
+              </label>
+              <label className="toggle-row" style={{ cursor: 'pointer' }}>
+                <span style={{ fontWeight: 700, fontSize: 13.5 }}>Retired Set?</span>
+                <input
+                  type="checkbox"
+                  checked={retired}
+                  onChange={(e) => setRetired(e.target.checked)}
+                />
+              </label>
+            </div>
+
+            <div className="field">
+              <label htmlFor="f-notes">Personal Notes</label>
+              <textarea
+                id="f-notes"
+                rows={3}
+                maxLength={1000}
+                placeholder="Where bought, display spot, gift info, missing parts..."
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+              />
+            </div>
+
+            <button type="submit" className="btn-primary" disabled={saving}>
+              {saving ? 'Saving...' : initial ? 'Save Changes' : 'Add to Vault'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};

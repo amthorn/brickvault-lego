@@ -1,0 +1,680 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { onAuthStateChanged, User } from 'firebase/auth';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDocs,
+  onSnapshot,
+  query,
+  setDoc,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
+import {
+  auth,
+  db,
+  handleFirestoreError,
+  OperationType,
+  signInWithGooglePopup,
+  signOutUser,
+} from '../firebase';
+import seedRaw from '../data/seedCollection.json';
+import { BagLog, BagWeightEntry, LegoSet } from '../types';
+import { parseBuildMinutes } from '../utils/stats';
+
+interface SeedBagEntry {
+  bag: string;
+  originalOz: number | null;
+  bagOz: number | null;
+  repackagedOz: number | null;
+  startPage: string;
+  note: string;
+}
+
+interface SeedBagLog {
+  setNumber: string;
+  setName: string;
+  bucketWeightOz: number | null;
+  targetWeightOz: number | null;
+  entries: SeedBagEntry[];
+}
+
+interface SeedPayload {
+  sets: Omit<LegoSet, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>[];
+  bagLogs: SeedBagLog[];
+}
+
+const seedData = seedRaw as SeedPayload;
+
+function cleanSetNumber(raw: string): string {
+  return raw.trim().replace(/[^A-Za-z0-9-]/g, '').slice(0, 32);
+}
+
+function makeSetDocId(uid: string, setNumber: string): string {
+  return `${uid}_${cleanSetNumber(setNumber)}`;
+}
+
+function makeBagLogDocId(uid: string, setNumber: string): string {
+  return `${uid}_bag_${cleanSetNumber(setNumber)}`;
+}
+
+function makeBagEntryDocId(uid: string, setNumber: string, entryKey: string): string {
+  const cleanKey = entryKey.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 48);
+  return `${uid}_${cleanSetNumber(setNumber)}_${cleanKey}`;
+}
+
+function buildPreviewSets(): LegoSet[] {
+  return seedData.sets.map((s) => ({
+    ...s,
+    id: `preview_${s.setNumber}`,
+  }));
+}
+
+function buildPreviewBags(): BagLog[] {
+  return seedData.bagLogs.map((b) => ({
+    id: `preview_bag_${b.setNumber}`,
+    setNumber: b.setNumber,
+    setName: b.setName,
+    bucketWeightOz: b.bucketWeightOz,
+    targetWeightOz: b.targetWeightOz,
+    entries: b.entries.map((e, idx) => ({
+      ...e,
+      id: `preview_entry_${b.setNumber}_${idx}`,
+      setNumber: b.setNumber,
+      entryKey: `seed_${idx + 1}`,
+      sortOrder: idx,
+    })),
+  }));
+}
+
+interface StoredBagLogDoc {
+  id: string;
+  ownerId: string;
+  setNumber: string;
+  setName: string;
+  bucketWeightOz: number | null;
+  targetWeightOz: number | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export function useBrickVault() {
+  const [user, setUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [cloudSets, setCloudSets] = useState<LegoSet[]>([]);
+  const [cloudBagHeaders, setCloudBagHeaders] = useState<StoredBagLogDoc[]>([]);
+  const [cloudBagEntries, setCloudBagEntries] = useState<BagWeightEntry[]>([]);
+  const [loadingCloud, setLoadingCloud] = useState(false);
+  const [seeding, setSeeding] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [authPopupError, setAuthPopupError] = useState<string | null>(null);
+  const seededUidRef = useRef<string | null>(null);
+
+  const previewSets = useMemo(() => buildPreviewSets(), []);
+  const previewBags = useMemo(() => buildPreviewBags(), []);
+
+  const seedOwnerCollection = useCallback(async (uid: string, force = false) => {
+    setSeeding(true);
+    try {
+      const now = new Date().toISOString();
+
+      // Always fetch owner's existing docs via scoped queries to preserve immutable createdAt
+      const [existingSetsSnap, existingBagsSnap, existingEntriesSnap] = await Promise.all([
+        getDocs(query(collection(db, 'lego_sets'), where('ownerId', '==', uid))),
+        getDocs(query(collection(db, 'bag_logs'), where('ownerId', '==', uid))),
+        getDocs(query(collection(db, 'bag_entries'), where('ownerId', '==', uid))),
+      ]);
+
+      if (!force && !existingSetsSnap.empty) {
+        setSeeding(false);
+        return 0;
+      }
+
+      const existingSetCreatedAt: Record<string, string> = {};
+      existingSetsSnap.forEach((d) => {
+        const ca = d.data().createdAt;
+        if (typeof ca === 'string' && ca.length > 0) existingSetCreatedAt[d.id] = ca;
+      });
+
+      const existingBagCreatedAt: Record<string, string> = {};
+      existingBagsSnap.forEach((d) => {
+        const ca = d.data().createdAt;
+        if (typeof ca === 'string' && ca.length > 0) existingBagCreatedAt[d.id] = ca;
+      });
+
+      const existingEntryCreatedAt: Record<string, string> = {};
+      existingEntriesSnap.forEach((d) => {
+        const ca = d.data().createdAt;
+        if (typeof ca === 'string' && ca.length > 0) existingEntryCreatedAt[d.id] = ca;
+      });
+
+      const allOps: Array<{
+        col: 'lego_sets' | 'bag_logs' | 'bag_entries';
+        id: string;
+        data: Record<string, unknown>;
+      }> = [];
+
+      for (const s of seedData.sets) {
+        const setNum = cleanSetNumber(s.setNumber);
+        const docId = makeSetDocId(uid, setNum);
+        allOps.push({
+          col: 'lego_sets',
+          id: docId,
+          data: {
+            ownerId: uid,
+            setNumber: setNum,
+            name: s.name.slice(0, 160),
+            year: Math.round(Number(s.year) || 2024),
+            partCount: Math.round(Number(s.partCount) || 0),
+            theme: (s.theme || 'Other').slice(0, 80),
+            quantity: Math.max(1, Math.round(Number(s.quantity) || 1)),
+            actuallyPaid:
+              s.actuallyPaid !== null && s.actuallyPaid !== undefined
+                ? Number(s.actuallyPaid)
+                : null,
+            retailPrice: Number(s.retailPrice) || 0,
+            marketValueUsed: Number(s.marketValueUsed) || 0,
+            marketValueSealed: Number(s.marketValueSealed) || 0,
+            condition: (s.condition || 'Built/Complete').slice(0, 40),
+            storageMedium: (s.storageMedium || 'Unassigned').slice(0, 60),
+            purchaseDate: (s.purchaseDate || '').slice(0, 32),
+            purchaseApproxDate: (s.purchaseApproxDate || '').slice(0, 64),
+            buildTime: (s.buildTime || '').slice(0, 32),
+            buildMinutes: s.buildMinutes !== null && s.buildMinutes !== undefined ? Math.round(s.buildMinutes) : null,
+            models: s.models !== null && s.models !== undefined ? Math.round(s.models) : null,
+            sections: s.sections !== null && s.sections !== undefined ? Math.round(s.sections) : null,
+            steps: s.steps !== null && s.steps !== undefined ? Math.round(s.steps) : null,
+            books: s.books !== null && s.books !== undefined ? Math.round(s.books) : null,
+            haveBox: Boolean(s.haveBox),
+            repetitiveness: (s.repetitiveness || '').slice(0, 32),
+            ageRating: (s.ageRating || '').slice(0, 24),
+            retired: Boolean(s.retired),
+            notes: (s.notes || '').slice(0, 1000),
+            imageUrl: (s.imageUrl || '').slice(0, 500),
+            setUrl: (s.setUrl || '').slice(0, 500),
+            createdAt: existingSetCreatedAt[docId] || now,
+            updatedAt: now,
+          },
+        });
+      }
+
+      for (const b of seedData.bagLogs) {
+        const setNum = cleanSetNumber(b.setNumber);
+        const logDocId = makeBagLogDocId(uid, setNum);
+        allOps.push({
+          col: 'bag_logs',
+          id: logDocId,
+          data: {
+            ownerId: uid,
+            setNumber: setNum,
+            setName: b.setName.slice(0, 160),
+            bucketWeightOz: b.bucketWeightOz !== null && b.bucketWeightOz !== undefined ? Number(b.bucketWeightOz) : null,
+            targetWeightOz: b.targetWeightOz !== null && b.targetWeightOz !== undefined ? Number(b.targetWeightOz) : null,
+            createdAt: existingBagCreatedAt[logDocId] || now,
+            updatedAt: now,
+          },
+        });
+
+        b.entries.forEach((e, idx) => {
+          const entryKey = `seed_${idx + 1}`;
+          const entryDocId = makeBagEntryDocId(uid, setNum, entryKey);
+          allOps.push({
+            col: 'bag_entries',
+            id: entryDocId,
+            data: {
+              ownerId: uid,
+              setNumber: setNum,
+              entryKey,
+              bag: String(e.bag || idx + 1).slice(0, 32),
+              sortOrder: idx,
+              originalOz: e.originalOz !== null && e.originalOz !== undefined ? Number(e.originalOz) : null,
+              bagOz: e.bagOz !== null && e.bagOz !== undefined ? Number(e.bagOz) : null,
+              repackagedOz: e.repackagedOz !== null && e.repackagedOz !== undefined ? Number(e.repackagedOz) : null,
+              startPage: (e.startPage || '').slice(0, 64),
+              note: (e.note || '').slice(0, 300),
+              createdAt: existingEntryCreatedAt[entryDocId] || now,
+              updatedAt: now,
+            },
+          });
+        });
+      }
+
+      for (let i = 0; i < allOps.length; i += 45) {
+        const chunk = allOps.slice(i, i + 45);
+        const batch = writeBatch(db);
+        for (const op of chunk) {
+          batch.set(doc(db, op.col, op.id), op.data, { merge: false });
+        }
+        await batch.commit();
+      }
+
+      setSeeding(false);
+      return seedData.sets.length;
+    } catch (err) {
+      setSeeding(false);
+      handleFirestoreError(err, OperationType.WRITE, 'lego_sets');
+    }
+  }, []);
+
+  useEffect(() => {
+    let unsubSets: (() => void) | null = null;
+    let unsubBags: (() => void) | null = null;
+    let unsubEntries: (() => void) | null = null;
+
+    const unsubAuth = onAuthStateChanged(auth, (currentUser) => {
+      unsubSets?.();
+      unsubSets = null;
+      unsubBags?.();
+      unsubBags = null;
+      unsubEntries?.();
+      unsubEntries = null;
+
+      setUser(currentUser);
+      setAuthReady(true);
+
+      if (!currentUser) {
+        setCloudSets([]);
+        setCloudBagHeaders([]);
+        setCloudBagEntries([]);
+        setLoadingCloud(false);
+        return;
+      }
+
+      setLoadingCloud(true);
+      setErrorMsg(null);
+
+      unsubSets = onSnapshot(
+        query(collection(db, 'lego_sets'), where('ownerId', '==', currentUser.uid)),
+        (snap) => {
+          const items: LegoSet[] = snap.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<LegoSet, 'id'>),
+          }));
+          setCloudSets(items);
+          setLoadingCloud(false);
+
+          if (items.length === 0 && seededUidRef.current !== currentUser.uid) {
+            seededUidRef.current = currentUser.uid;
+            seedOwnerCollection(currentUser.uid, false).catch((e) => {
+              setErrorMsg(e instanceof Error ? e.message : String(e));
+            });
+          }
+        },
+        (err) => {
+          setLoadingCloud(false);
+          try {
+            handleFirestoreError(err, OperationType.LIST, 'lego_sets');
+          } catch (formatted) {
+            setErrorMsg(formatted instanceof Error ? formatted.message : String(formatted));
+          }
+        }
+      );
+
+      unsubBags = onSnapshot(
+        query(collection(db, 'bag_logs'), where('ownerId', '==', currentUser.uid)),
+        (snap) => {
+          const items: StoredBagLogDoc[] = snap.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<StoredBagLogDoc, 'id'>),
+          }));
+          setCloudBagHeaders(items);
+        },
+        (err) => {
+          try {
+            handleFirestoreError(err, OperationType.LIST, 'bag_logs');
+          } catch (formatted) {
+            setErrorMsg(formatted instanceof Error ? formatted.message : String(formatted));
+          }
+        }
+      );
+
+      unsubEntries = onSnapshot(
+        query(collection(db, 'bag_entries'), where('ownerId', '==', currentUser.uid)),
+        (snap) => {
+          const items: BagWeightEntry[] = snap.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<BagWeightEntry, 'id'>),
+          }));
+          setCloudBagEntries(items);
+        },
+        (err) => {
+          try {
+            handleFirestoreError(err, OperationType.LIST, 'bag_entries');
+          } catch (formatted) {
+            setErrorMsg(formatted instanceof Error ? formatted.message : String(formatted));
+          }
+        }
+      );
+    });
+
+    return () => {
+      unsubAuth();
+      unsubSets?.();
+      unsubBags?.();
+      unsubEntries?.();
+    };
+  }, [seedOwnerCollection]);
+
+  const ensureSignedIn = useCallback(async (): Promise<User | null> => {
+    setAuthPopupError(null);
+    if (auth.currentUser) return auth.currentUser;
+    try {
+      const cred = await signInWithGooglePopup();
+      const signedIn = cred?.user ?? auth.currentUser;
+      if (signedIn && seededUidRef.current !== signedIn.uid) {
+        seededUidRef.current = signedIn.uid;
+        await seedOwnerCollection(signedIn.uid, false);
+      }
+      return signedIn;
+    } catch (err: unknown) {
+      const code = (err as { code?: string })?.code || '';
+      if (
+        code === 'auth/popup-blocked' ||
+        code === 'auth/popup-closed-by-user' ||
+        code === 'auth/cancelled-popup-request' ||
+        code === 'auth/unauthorized-domain'
+      ) {
+        setAuthPopupError(code);
+      } else {
+        setAuthPopupError(err instanceof Error ? err.message : 'Sign-in failed');
+      }
+      return null;
+    }
+  }, [seedOwnerCollection]);
+
+  const handleSignOut = useCallback(async () => {
+    seededUidRef.current = null;
+    setAuthPopupError(null);
+    await signOutUser();
+  }, []);
+
+  const findExistingCreatedAt = useCallback(
+    async (colName: 'lego_sets' | 'bag_logs', uid: string, docId: string): Promise<string | null> => {
+      const snap = await getDocs(query(collection(db, colName), where('ownerId', '==', uid)));
+      for (const d of snap.docs) {
+        if (d.id === docId) {
+          const ca = d.data().createdAt;
+          if (typeof ca === 'string' && ca.length > 0) return ca;
+        }
+      }
+      return null;
+    },
+    []
+  );
+
+  const saveSet = useCallback(
+    async (
+      input: Omit<LegoSet, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>,
+      existingId?: string
+    ) => {
+      const currentUser = await ensureSignedIn();
+      if (!currentUser) return false;
+
+      const cleanNum = cleanSetNumber(input.setNumber);
+      const docId =
+        existingId && !existingId.startsWith('preview_')
+          ? existingId
+          : makeSetDocId(currentUser.uid, cleanNum);
+      const now = new Date().toISOString();
+
+      let createdAt = cloudSets.find((s) => s.id === docId)?.createdAt || null;
+      if (!createdAt) {
+        createdAt = await findExistingCreatedAt('lego_sets', currentUser.uid, docId);
+      }
+
+      const payload = {
+        ownerId: currentUser.uid,
+        setNumber: cleanNum,
+        name: input.name.trim().slice(0, 160),
+        year: Math.max(1950, Math.min(2035, Math.round(Number(input.year) || new Date().getFullYear()))),
+        partCount: Math.max(0, Math.min(500000, Math.round(Number(input.partCount) || 0))),
+        theme: (input.theme || 'Other').trim().slice(0, 80),
+        quantity: Math.max(1, Math.min(999, Math.round(Number(input.quantity) || 1))),
+        actuallyPaid:
+          input.actuallyPaid !== null &&
+          input.actuallyPaid !== undefined &&
+          Number.isFinite(Number(input.actuallyPaid))
+            ? Math.max(0, Math.min(1000000, Math.round(Number(input.actuallyPaid) * 100) / 100))
+            : null,
+        retailPrice: Math.max(0, Math.min(1000000, Math.round((Number(input.retailPrice) || 0) * 100) / 100)),
+        marketValueUsed: Math.max(0, Math.min(1000000, Math.round((Number(input.marketValueUsed) || 0) * 100) / 100)),
+        marketValueSealed: Math.max(0, Math.min(1000000, Math.round((Number(input.marketValueSealed) || 0) * 100) / 100)),
+        condition: (input.condition || 'Built/Complete').slice(0, 40),
+        storageMedium: (input.storageMedium || 'Unassigned').slice(0, 60),
+        purchaseDate: (input.purchaseDate || '').slice(0, 32),
+        purchaseApproxDate: (input.purchaseApproxDate || '').slice(0, 64),
+        buildTime: (input.buildTime || '').slice(0, 32),
+        buildMinutes: parseBuildMinutes(input.buildTime || ''),
+        models:
+          input.models !== null && input.models !== undefined
+            ? Math.max(0, Math.min(500, Math.round(Number(input.models))))
+            : null,
+        sections:
+          input.sections !== null && input.sections !== undefined
+            ? Math.max(0, Math.min(500, Math.round(Number(input.sections))))
+            : null,
+        steps:
+          input.steps !== null && input.steps !== undefined
+            ? Math.max(0, Math.min(50000, Math.round(Number(input.steps))))
+            : null,
+        books:
+          input.books !== null && input.books !== undefined
+            ? Math.max(0, Math.min(100, Math.round(Number(input.books))))
+            : null,
+        haveBox: Boolean(input.haveBox),
+        repetitiveness: (input.repetitiveness || '').slice(0, 32),
+        ageRating: (input.ageRating || '').slice(0, 24),
+        retired: Boolean(input.retired),
+        notes: (input.notes || '').slice(0, 1000),
+        imageUrl: (input.imageUrl || '').slice(0, 500),
+        setUrl: (input.setUrl || '').slice(0, 500),
+        createdAt: createdAt || now,
+        updatedAt: now,
+      };
+
+      try {
+        await setDoc(doc(db, 'lego_sets', docId), payload);
+        return true;
+      } catch (err) {
+        try {
+          handleFirestoreError(err, createdAt ? OperationType.UPDATE : OperationType.CREATE, `lego_sets/${docId}`);
+        } catch (formatted) {
+          setErrorMsg(formatted instanceof Error ? formatted.message : String(formatted));
+        }
+        return false;
+      }
+    },
+    [cloudSets, ensureSignedIn, findExistingCreatedAt]
+  );
+
+  const deleteSet = useCallback(
+    async (setItem: LegoSet) => {
+      const currentUser = await ensureSignedIn();
+      if (!currentUser) return false;
+      const docId = setItem.id.startsWith('preview_')
+        ? makeSetDocId(currentUser.uid, setItem.setNumber)
+        : setItem.id;
+      try {
+        await deleteDoc(doc(db, 'lego_sets', docId));
+        return true;
+      } catch (err) {
+        try {
+          handleFirestoreError(err, OperationType.DELETE, `lego_sets/${docId}`);
+        } catch (formatted) {
+          setErrorMsg(formatted instanceof Error ? formatted.message : String(formatted));
+        }
+        return false;
+      }
+    },
+    [ensureSignedIn]
+  );
+
+  const createBagLog = useCallback(
+    async (log: {
+      setNumber: string;
+      setName: string;
+      bucketWeightOz: number | null;
+      targetWeightOz: number | null;
+    }) => {
+      const currentUser = await ensureSignedIn();
+      if (!currentUser) return false;
+
+      const setNum = cleanSetNumber(log.setNumber);
+      const docId = makeBagLogDocId(currentUser.uid, setNum);
+      const now = new Date().toISOString();
+
+      let createdAt = cloudBagHeaders.find((b) => b.id === docId)?.createdAt || null;
+      if (!createdAt) {
+        createdAt = await findExistingCreatedAt('bag_logs', currentUser.uid, docId);
+      }
+
+      const payload = {
+        ownerId: currentUser.uid,
+        setNumber: setNum,
+        setName: log.setName.trim().slice(0, 160),
+        bucketWeightOz:
+          log.bucketWeightOz !== null && log.bucketWeightOz !== undefined
+            ? Math.max(0, Math.min(500, Number(log.bucketWeightOz)))
+            : null,
+        targetWeightOz:
+          log.targetWeightOz !== null && log.targetWeightOz !== undefined
+            ? Math.max(0, Math.min(500, Number(log.targetWeightOz)))
+            : null,
+        createdAt: createdAt || now,
+        updatedAt: now,
+      };
+
+      try {
+        await setDoc(doc(db, 'bag_logs', docId), payload);
+        return true;
+      } catch (err) {
+        try {
+          handleFirestoreError(err, createdAt ? OperationType.UPDATE : OperationType.CREATE, `bag_logs/${docId}`);
+        } catch (formatted) {
+          setErrorMsg(formatted instanceof Error ? formatted.message : String(formatted));
+        }
+        return false;
+      }
+    },
+    [cloudBagHeaders, ensureSignedIn, findExistingCreatedAt]
+  );
+
+  const addBagEntry = useCallback(
+    async (entry: {
+      setNumber: string;
+      bag: string;
+      sortOrder: number;
+      originalOz: number | null;
+      bagOz: number | null;
+      repackagedOz: number | null;
+      startPage: string;
+      note: string;
+    }) => {
+      const currentUser = await ensureSignedIn();
+      if (!currentUser) return false;
+
+      const setNum = cleanSetNumber(entry.setNumber);
+      const entryKey = `bag_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const docId = makeBagEntryDocId(currentUser.uid, setNum, entryKey);
+      const now = new Date().toISOString();
+
+      const payload = {
+        ownerId: currentUser.uid,
+        setNumber: setNum,
+        entryKey,
+        bag: entry.bag.trim().slice(0, 32),
+        sortOrder: Math.max(0, Math.min(1000, Math.round(entry.sortOrder))),
+        originalOz: entry.originalOz !== null ? Math.max(0, Math.min(500, Number(entry.originalOz))) : null,
+        bagOz: entry.bagOz !== null ? Math.max(0, Math.min(500, Number(entry.bagOz))) : null,
+        repackagedOz: entry.repackagedOz !== null ? Math.max(0, Math.min(500, Number(entry.repackagedOz))) : null,
+        startPage: entry.startPage.trim().slice(0, 64),
+        note: entry.note.trim().slice(0, 300),
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      try {
+        await setDoc(doc(db, 'bag_entries', docId), payload);
+        return true;
+      } catch (err) {
+        try {
+          handleFirestoreError(err, OperationType.CREATE, `bag_entries/${docId}`);
+        } catch (formatted) {
+          setErrorMsg(formatted instanceof Error ? formatted.message : String(formatted));
+        }
+        return false;
+      }
+    },
+    [ensureSignedIn]
+  );
+
+  const deleteBagEntry = useCallback(
+    async (entry: BagWeightEntry) => {
+      const currentUser = await ensureSignedIn();
+      if (!currentUser) return false;
+      const docId = entry.id.startsWith('preview_')
+        ? makeBagEntryDocId(currentUser.uid, entry.setNumber, entry.entryKey)
+        : entry.id;
+      try {
+        await deleteDoc(doc(db, 'bag_entries', docId));
+        return true;
+      } catch (err) {
+        try {
+          handleFirestoreError(err, OperationType.DELETE, `bag_entries/${docId}`);
+        } catch (formatted) {
+          setErrorMsg(formatted instanceof Error ? formatted.message : String(formatted));
+        }
+        return false;
+      }
+    },
+    [ensureSignedIn]
+  );
+
+  const reimportSpreadsheet = useCallback(async () => {
+    const currentUser = await ensureSignedIn();
+    if (!currentUser) return 0;
+    return seedOwnerCollection(currentUser.uid, true);
+  }, [ensureSignedIn, seedOwnerCollection]);
+
+  const assembledCloudBags: BagLog[] = useMemo(() => {
+    const entriesBySet: Record<string, BagWeightEntry[]> = {};
+    for (const e of cloudBagEntries) {
+      if (!entriesBySet[e.setNumber]) entriesBySet[e.setNumber] = [];
+      entriesBySet[e.setNumber].push(e);
+    }
+    for (const list of Object.values(entriesBySet)) {
+      list.sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
+    }
+    return cloudBagHeaders
+      .map((h) => ({
+        ...h,
+        entries: entriesBySet[h.setNumber] || [],
+      }))
+      .sort((a, b) => a.setName.localeCompare(b.setName));
+  }, [cloudBagHeaders, cloudBagEntries]);
+
+  const activeSets = user ? (cloudSets.length > 0 || !seeding ? cloudSets : previewSets) : previewSets;
+  const activeBags = user ? (assembledCloudBags.length > 0 || !seeding ? assembledCloudBags : previewBags) : previewBags;
+
+  return {
+    user,
+    authReady,
+    isPreview: !user,
+    loadingCloud,
+    seeding,
+    errorMsg,
+    authPopupError,
+    sets: activeSets,
+    bagLogs: activeBags,
+    ensureSignedIn,
+    handleSignOut,
+    saveSet,
+    deleteSet,
+    createBagLog,
+    addBagEntry,
+    deleteBagEntry,
+    reimportSpreadsheet,
+    clearError: () => setErrorMsg(null),
+  };
+}

@@ -1,0 +1,203 @@
+rules_version = '2';
+
+// Assumed Data Model:
+// - Collection lego_sets (ID: {ownerId}_{setNumber}) -> fields:
+//   ownerId: string (required, immutable, 1..128), setNumber: string (required, 1..32, ^[A-Za-z0-9-]+$),
+//   name: string (required, 1..160), year: int (1950..2035), partCount: int (0..500000),
+//   theme: string (1..80), quantity: int (1..999), actuallyPaid: number|null (0..1000000),
+//   retailPrice: number (0..1000000), marketValueUsed: number (0..1000000),
+//   marketValueSealed: number (0..1000000), condition: string (<=40), storageMedium: string (<=60),
+//   purchaseDate: string (<=32), purchaseApproxDate: string (<=64), buildTime: string (<=32),
+//   buildMinutes: int|null (0..100000), models: int|null (0..500), sections: int|null (0..500),
+//   steps: int|null (0..50000), books: int|null (0..100), haveBox: bool, repetitiveness: string (<=32),
+//   ageRating: string (<=24), retired: bool, notes: string (<=1000), imageUrl: string (<=500, http/https or ''),
+//   setUrl: string (<=500, http/https or ''), createdAt: string (immutable, 1..40), updatedAt: string (1..40).
+// - Collection bag_logs (ID: {ownerId}_bag_{setNumber}) -> fields:
+//   ownerId: string (required, immutable, 1..128), setNumber: string (required, 1..32, ^[A-Za-z0-9-]+$),
+//   setName: string (required, 1..160), bucketWeightOz: number|null (0..500),
+//   targetWeightOz: number|null (0..500), createdAt: string (immutable, 1..40), updatedAt: string (1..40).
+// - Collection bag_entries (ID: {ownerId}_{setNumber}_{entryKey}) -> fields:
+//   ownerId: string (required, immutable, 1..128), setNumber: string (required, 1..32, ^[A-Za-z0-9-]+$),
+//   entryKey: string (required, 1..48, ^[A-Za-z0-9_-]+$), bag: string (required, 1..32),
+//   sortOrder: int (0..1000), originalOz: number|null (0..500), bagOz: number|null (0..500),
+//   repackagedOz: number|null (0..500), startPage: string (<=64), note: string (<=300),
+//   createdAt: string (immutable, 1..40), updatedAt: string (1..40).
+//
+// Access Matrix:
+// - Collection lego_sets -> get/list: owner only (resource.data.ownerId == request.auth.uid);
+//   create: authenticated owner with docId == uid + '_' + setNumber && isValidLegoSet;
+//   update: owner only with immutable ownerId & createdAt && isValidLegoSet;
+//   delete: owner only.
+// - Collection bag_logs -> get/list: owner only (resource.data.ownerId == request.auth.uid);
+//   create: authenticated owner with docId == uid + '_bag_' + setNumber && isValidBagLog;
+//   update: owner only with immutable ownerId & createdAt && isValidBagLog;
+//   delete: owner only.
+// - Collection bag_entries -> get/list: owner only (resource.data.ownerId == request.auth.uid);
+//   create: authenticated owner with docId == uid + '_' + setNumber + '_' + entryKey && isValidBagEntry;
+//   update: owner only with immutable ownerId, setNumber, entryKey & createdAt && isValidBagEntry;
+//   delete: owner only.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isDocOwner() {
+      return isAuthenticated() && resource.data.ownerId == request.auth.uid;
+    }
+
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isOptionalHttpUrl(url) {
+      return url is string && url.size() <= 500
+        && (url == '' || url.matches('^https://.*') || url.matches('^http://.*'));
+    }
+
+    function isValidLegoSet(data) {
+      return hasRequiredFields(data, [
+          'ownerId', 'setNumber', 'name', 'year', 'partCount', 'theme', 'quantity',
+          'actuallyPaid', 'retailPrice', 'marketValueUsed', 'marketValueSealed',
+          'condition', 'storageMedium', 'purchaseDate', 'purchaseApproxDate',
+          'buildTime', 'buildMinutes', 'models', 'sections', 'steps', 'books',
+          'haveBox', 'repetitiveness', 'ageRating', 'retired', 'notes',
+          'imageUrl', 'setUrl', 'createdAt', 'updatedAt'
+        ])
+        && hasOnlyAllowedFields(data, [
+          'ownerId', 'setNumber', 'name', 'year', 'partCount', 'theme', 'quantity',
+          'actuallyPaid', 'retailPrice', 'marketValueUsed', 'marketValueSealed',
+          'condition', 'storageMedium', 'purchaseDate', 'purchaseApproxDate',
+          'buildTime', 'buildMinutes', 'models', 'sections', 'steps', 'books',
+          'haveBox', 'repetitiveness', 'ageRating', 'retired', 'notes',
+          'imageUrl', 'setUrl', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() > 0 && data.ownerId.size() <= 128
+        && data.setNumber is string && data.setNumber.size() > 0 && data.setNumber.size() <= 32
+        && data.setNumber.matches('^[A-Za-z0-9-]+$')
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 160
+        && data.year is int && data.year >= 1950 && data.year <= 2035
+        && data.partCount is int && data.partCount >= 0 && data.partCount <= 500000
+        && data.theme is string && data.theme.size() > 0 && data.theme.size() <= 80
+        && data.quantity is int && data.quantity >= 1 && data.quantity <= 999
+        && (data.actuallyPaid == null || (data.actuallyPaid is number && data.actuallyPaid >= 0 && data.actuallyPaid <= 1000000))
+        && data.retailPrice is number && data.retailPrice >= 0 && data.retailPrice <= 1000000
+        && data.marketValueUsed is number && data.marketValueUsed >= 0 && data.marketValueUsed <= 1000000
+        && data.marketValueSealed is number && data.marketValueSealed >= 0 && data.marketValueSealed <= 1000000
+        && data.condition is string && data.condition.size() <= 40
+        && data.storageMedium is string && data.storageMedium.size() <= 60
+        && data.purchaseDate is string && data.purchaseDate.size() <= 32
+        && data.purchaseApproxDate is string && data.purchaseApproxDate.size() <= 64
+        && data.buildTime is string && data.buildTime.size() <= 32
+        && (data.buildMinutes == null || (data.buildMinutes is int && data.buildMinutes >= 0 && data.buildMinutes <= 100000))
+        && (data.models == null || (data.models is int && data.models >= 0 && data.models <= 500))
+        && (data.sections == null || (data.sections is int && data.sections >= 0 && data.sections <= 500))
+        && (data.steps == null || (data.steps is int && data.steps >= 0 && data.steps <= 50000))
+        && (data.books == null || (data.books is int && data.books >= 0 && data.books <= 100))
+        && data.haveBox is bool
+        && data.repetitiveness is string && data.repetitiveness.size() <= 32
+        && data.ageRating is string && data.ageRating.size() <= 24
+        && data.retired is bool
+        && data.notes is string && data.notes.size() <= 1000
+        && isOptionalHttpUrl(data.imageUrl)
+        && isOptionalHttpUrl(data.setUrl)
+        && data.createdAt is string && data.createdAt.size() > 0 && data.createdAt.size() <= 40
+        && data.updatedAt is string && data.updatedAt.size() > 0 && data.updatedAt.size() <= 40;
+    }
+
+    function isValidBagLog(data) {
+      return hasRequiredFields(data, [
+          'ownerId', 'setNumber', 'setName', 'bucketWeightOz',
+          'targetWeightOz', 'createdAt', 'updatedAt'
+        ])
+        && hasOnlyAllowedFields(data, [
+          'ownerId', 'setNumber', 'setName', 'bucketWeightOz',
+          'targetWeightOz', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() > 0 && data.ownerId.size() <= 128
+        && data.setNumber is string && data.setNumber.size() > 0 && data.setNumber.size() <= 32
+        && data.setNumber.matches('^[A-Za-z0-9-]+$')
+        && data.setName is string && data.setName.size() > 0 && data.setName.size() <= 160
+        && (data.bucketWeightOz == null || (data.bucketWeightOz is number && data.bucketWeightOz >= 0 && data.bucketWeightOz <= 500))
+        && (data.targetWeightOz == null || (data.targetWeightOz is number && data.targetWeightOz >= 0 && data.targetWeightOz <= 500))
+        && data.createdAt is string && data.createdAt.size() > 0 && data.createdAt.size() <= 40
+        && data.updatedAt is string && data.updatedAt.size() > 0 && data.updatedAt.size() <= 40;
+    }
+
+    function isValidBagEntry(data) {
+      return hasRequiredFields(data, [
+          'ownerId', 'setNumber', 'entryKey', 'bag', 'sortOrder',
+          'originalOz', 'bagOz', 'repackagedOz', 'startPage', 'note',
+          'createdAt', 'updatedAt'
+        ])
+        && hasOnlyAllowedFields(data, [
+          'ownerId', 'setNumber', 'entryKey', 'bag', 'sortOrder',
+          'originalOz', 'bagOz', 'repackagedOz', 'startPage', 'note',
+          'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() > 0 && data.ownerId.size() <= 128
+        && data.setNumber is string && data.setNumber.size() > 0 && data.setNumber.size() <= 32
+        && data.setNumber.matches('^[A-Za-z0-9-]+$')
+        && data.entryKey is string && data.entryKey.size() > 0 && data.entryKey.size() <= 48
+        && data.entryKey.matches('^[A-Za-z0-9_-]+$')
+        && data.bag is string && data.bag.size() > 0 && data.bag.size() <= 32
+        && data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 1000
+        && (data.originalOz == null || (data.originalOz is number && data.originalOz >= 0 && data.originalOz <= 500))
+        && (data.bagOz == null || (data.bagOz is number && data.bagOz >= 0 && data.bagOz <= 500))
+        && (data.repackagedOz == null || (data.repackagedOz is number && data.repackagedOz >= 0 && data.repackagedOz <= 500))
+        && data.startPage is string && data.startPage.size() <= 64
+        && data.note is string && data.note.size() <= 300
+        && data.createdAt is string && data.createdAt.size() > 0 && data.createdAt.size() <= 40
+        && data.updatedAt is string && data.updatedAt.size() > 0 && data.updatedAt.size() <= 40;
+    }
+
+    match /lego_sets/{docId} {
+      allow get, list: if isDocOwner();
+      allow create: if isAuthenticated()
+        && request.resource.data.ownerId == request.auth.uid
+        && docId == request.auth.uid + '_' + request.resource.data.setNumber
+        && isValidLegoSet(request.resource.data);
+      allow update: if isDocOwner()
+        && areImmutableFieldsUnchanged(['ownerId', 'createdAt'])
+        && isValidLegoSet(request.resource.data);
+      allow delete: if isDocOwner();
+    }
+
+    match /bag_logs/{docId} {
+      allow get, list: if isDocOwner();
+      allow create: if isAuthenticated()
+        && request.resource.data.ownerId == request.auth.uid
+        && docId == request.auth.uid + '_bag_' + request.resource.data.setNumber
+        && isValidBagLog(request.resource.data);
+      allow update: if isDocOwner()
+        && areImmutableFieldsUnchanged(['ownerId', 'createdAt'])
+        && isValidBagLog(request.resource.data);
+      allow delete: if isDocOwner();
+    }
+
+    match /bag_entries/{docId} {
+      allow get, list: if isDocOwner();
+      allow create: if isAuthenticated()
+        && request.resource.data.ownerId == request.auth.uid
+        && docId == request.auth.uid + '_' + request.resource.data.setNumber + '_' + request.resource.data.entryKey
+        && isValidBagEntry(request.resource.data);
+      allow update: if isDocOwner()
+        && areImmutableFieldsUnchanged(['ownerId', 'setNumber', 'entryKey', 'createdAt'])
+        && isValidBagEntry(request.resource.data);
+      allow delete: if isDocOwner();
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

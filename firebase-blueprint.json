@@ -1,0 +1,323 @@
+{
+  "entities": {
+    "LegoSet": {
+      "title": "LEGO Set",
+      "description": "An owned LEGO set with purchase cost, estimated market values, build specs, storage location, and notes.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the collection owner",
+          "maxLength": 128
+        },
+        "setNumber": {
+          "type": "string",
+          "description": "LEGO set number (e.g. 75192-1 or 10318)",
+          "maxLength": 32,
+          "pattern": "^[A-Za-z0-9-]+$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Official or custom set name",
+          "maxLength": 160
+        },
+        "year": {
+          "type": "integer",
+          "description": "Release year"
+        },
+        "partCount": {
+          "type": "integer",
+          "description": "Piece count"
+        },
+        "theme": {
+          "type": "string",
+          "description": "LEGO theme name",
+          "maxLength": 80
+        },
+        "quantity": {
+          "type": "integer",
+          "description": "Number of copies owned"
+        },
+        "actuallyPaid": {
+          "type": ["number", "null"],
+          "description": "Actual amount paid in USD (null if not recorded)"
+        },
+        "retailPrice": {
+          "type": "number",
+          "description": "Original US retail price (MSRP) in USD"
+        },
+        "marketValueUsed": {
+          "type": "number",
+          "description": "Estimated secondary market value (complete/used) in USD"
+        },
+        "marketValueSealed": {
+          "type": "number",
+          "description": "Estimated secondary market value (new/sealed) in USD"
+        },
+        "condition": {
+          "type": "string",
+          "description": "Current condition or build status",
+          "maxLength": 40
+        },
+        "storageMedium": {
+          "type": "string",
+          "description": "Where/how the set is stored (Display, Bags, Container, Deep Storage, Unassigned)",
+          "maxLength": 60
+        },
+        "purchaseDate": {
+          "type": "string",
+          "description": "ISO date YYYY-MM-DD or empty string",
+          "maxLength": 32
+        },
+        "purchaseApproxDate": {
+          "type": "string",
+          "description": "Approximate purchase date text",
+          "maxLength": 64
+        },
+        "buildTime": {
+          "type": "string",
+          "description": "Formatted build duration string (e.g. 4:14:00)",
+          "maxLength": 32
+        },
+        "buildMinutes": {
+          "type": ["integer", "null"],
+          "description": "Total build time in minutes"
+        },
+        "models": {
+          "type": ["integer", "null"],
+          "description": "Number of sub-models or alternate builds"
+        },
+        "sections": {
+          "type": ["integer", "null"],
+          "description": "Number of numbered bag sections"
+        },
+        "steps": {
+          "type": ["integer", "null"],
+          "description": "Total instruction steps"
+        },
+        "books": {
+          "type": ["integer", "null"],
+          "description": "Number of instruction booklets"
+        },
+        "haveBox": {
+          "type": "boolean",
+          "description": "Whether original box is kept"
+        },
+        "repetitiveness": {
+          "type": "string",
+          "description": "Build repetitiveness rating (None, Minor, Moderate, Severe, or empty)",
+          "maxLength": 32
+        },
+        "ageRating": {
+          "type": "string",
+          "description": "Recommended age rating (e.g. 18+)",
+          "maxLength": 24
+        },
+        "retired": {
+          "type": "boolean",
+          "description": "Whether the set is retired"
+        },
+        "notes": {
+          "type": "string",
+          "description": "Personal notes about the set",
+          "maxLength": 1000
+        },
+        "imageUrl": {
+          "type": "string",
+          "description": "HTTPS image URL for the set",
+          "maxLength": 500
+        },
+        "setUrl": {
+          "type": "string",
+          "description": "HTTPS reference URL for the set",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "ISO creation timestamp",
+          "maxLength": 40
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "ISO last-updated timestamp",
+          "maxLength": 40
+        }
+      },
+      "required": [
+        "ownerId",
+        "setNumber",
+        "name",
+        "year",
+        "partCount",
+        "theme",
+        "quantity",
+        "actuallyPaid",
+        "retailPrice",
+        "marketValueUsed",
+        "marketValueSealed",
+        "condition",
+        "storageMedium",
+        "purchaseDate",
+        "purchaseApproxDate",
+        "buildTime",
+        "buildMinutes",
+        "models",
+        "sections",
+        "steps",
+        "books",
+        "haveBox",
+        "repetitiveness",
+        "ageRating",
+        "retired",
+        "notes",
+        "imageUrl",
+        "setUrl",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "BagLog": {
+      "title": "Bag Repackaging Log",
+      "description": "Header metadata for a LEGO set's repackaging bag-weight log.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner",
+          "maxLength": 128
+        },
+        "setNumber": {
+          "type": "string",
+          "description": "Associated LEGO set number",
+          "maxLength": 32,
+          "pattern": "^[A-Za-z0-9-]+$"
+        },
+        "setName": {
+          "type": "string",
+          "description": "Associated set name",
+          "maxLength": 160
+        },
+        "bucketWeightOz": {
+          "type": ["number", "null"],
+          "description": "Tare weight of weighing container/bucket in ounces"
+        },
+        "targetWeightOz": {
+          "type": ["number", "null"],
+          "description": "Target weight per bag in ounces"
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "ISO creation timestamp",
+          "maxLength": 40
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "ISO last-updated timestamp",
+          "maxLength": 40
+        }
+      },
+      "required": [
+        "ownerId",
+        "setNumber",
+        "setName",
+        "bucketWeightOz",
+        "targetWeightOz",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "BagEntry": {
+      "title": "Bag Weight Entry",
+      "description": "Individual section/bag weight measurement linked to a BagLog by setNumber.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner",
+          "maxLength": 128
+        },
+        "setNumber": {
+          "type": "string",
+          "description": "Associated LEGO set number",
+          "maxLength": 32,
+          "pattern": "^[A-Za-z0-9-]+$"
+        },
+        "entryKey": {
+          "type": "string",
+          "description": "Unique entry identifier within the set log",
+          "maxLength": 48,
+          "pattern": "^[A-Za-z0-9_-]+$"
+        },
+        "bag": {
+          "type": "string",
+          "description": "Bag or section number/label",
+          "maxLength": 32
+        },
+        "sortOrder": {
+          "type": "integer",
+          "description": "Display order index"
+        },
+        "originalOz": {
+          "type": ["number", "null"],
+          "description": "Original factory bag weight in ounces"
+        },
+        "bagOz": {
+          "type": ["number", "null"],
+          "description": "Empty plastic bag weight in ounces"
+        },
+        "repackagedOz": {
+          "type": ["number", "null"],
+          "description": "Repackaged section weight in ounces"
+        },
+        "startPage": {
+          "type": "string",
+          "description": "Instruction booklet start page note",
+          "maxLength": 64
+        },
+        "note": {
+          "type": "string",
+          "description": "Missing pieces or repackaging note",
+          "maxLength": 300
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "ISO creation timestamp",
+          "maxLength": 40
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "ISO last-updated timestamp",
+          "maxLength": 40
+        }
+      },
+      "required": [
+        "ownerId",
+        "setNumber",
+        "entryKey",
+        "bag",
+        "sortOrder",
+        "originalOz",
+        "bagOz",
+        "repackagedOz",
+        "startPage",
+        "note",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/lego_sets/{docId}": {
+      "schema": "LegoSet",
+      "description": "Per-user owned LEGO sets catalog with pricing, build details, and storage tracking."
+    },
+    "/bag_logs/{docId}": {
+      "schema": "BagLog",
+      "description": "Per-user repackaging log headers for LEGO sets."
+    },
+    "/bag_entries/{docId}": {
+      "schema": "BagEntry",
+      "description": "Per-user individual bag-weight entries with strict schema and bounds."
+    }
+  }
+}
