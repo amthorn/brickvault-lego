@@ -2,9 +2,9 @@ import React, { useState } from 'react';
 import {
   Check,
   ExternalLink,
+  Loader2,
   Package,
   Pencil,
-  RefreshCw,
   Trash2,
   X,
 } from 'lucide-react';
@@ -25,10 +25,10 @@ interface SetDetailSheetProps {
   setItem: LegoSet;
   valMode: ValuationMode;
   costMode: CostBasisMode;
+  livePricesLoading?: boolean;
   onClose: () => void;
   onEdit: (s: LegoSet) => void;
   onQuickStorageChange: (s: LegoSet, nextStorage: string) => Promise<void>;
-  onRefreshPricing: (s: LegoSet) => Promise<void>;
   onDelete: (s: LegoSet) => Promise<void>;
 }
 
@@ -38,15 +38,14 @@ export const SetDetailSheet: React.FC<SetDetailSheetProps> = ({
   setItem,
   valMode,
   costMode,
+  livePricesLoading = false,
   onClose,
   onEdit,
   onQuickStorageChange,
-  onRefreshPricing,
   onDelete,
 }) => {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [refreshingPrice, setRefreshingPrice] = useState(false);
 
   const currentVal = getSetValue(setItem, valMode);
   const { gain, roiPct } = getSetRoi(setItem, valMode, costMode);
@@ -61,13 +60,6 @@ export const SetDetailSheet: React.FC<SetDetailSheetProps> = ({
     setBusy(true);
     await onQuickStorageChange(setItem, medium);
     setBusy(false);
-  };
-
-  const handleRefreshPrice = async () => {
-    if (refreshingPrice) return;
-    setRefreshingPrice(true);
-    await onRefreshPricing(setItem);
-    setRefreshingPrice(false);
   };
 
   const handleDelete = async () => {
@@ -147,16 +139,23 @@ export const SetDetailSheet: React.FC<SetDetailSheetProps> = ({
             <span style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--ink-secondary)' }}>
               LIVE VALUATION &amp; MSRP
             </span>
-            <button
-              type="button"
-              className="btn-secondary"
-              style={{ padding: '5px 10px', fontSize: 11.5, borderRadius: 999 }}
-              disabled={refreshingPrice}
-              onClick={handleRefreshPrice}
+            <span
+              className="mono"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
+                fontSize: 10.5,
+                fontWeight: 700,
+                padding: '2px 8px',
+                borderRadius: 999,
+                color: livePricesLoading ? 'var(--ink-secondary)' : 'var(--gain)',
+                background: livePricesLoading ? 'var(--surface-muted)' : 'var(--gain-soft)',
+              }}
             >
-              <RefreshCw size={12} className={refreshingPrice ? 'spin' : ''} />
-              {refreshingPrice ? 'Updating…' : 'Refresh Live Prices'}
-            </button>
+              {livePricesLoading && <Loader2 size={11} className="spin" />}
+              {livePricesLoading ? 'Updating live…' : 'Live'}
+            </span>
           </div>
 
           {/* 4-Way Price & Valuation Grid */}

@@ -648,6 +648,336 @@ app.get('/api/lookup-set/:setNum', async (req, res) => {
   return res.json(meta);
 });
 
+const LIVE_PRICE_CACHE_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
+const yearPriceCache = new Map(); // year -> { fetchedAt, bySetNumber: Map<string, PriceEntry> }
+const yearQueue = []; // prioritized years waiting to be fetched
+const yearQueuedSet = new Set();
+const yearListeners = new Set(); // callbacks notified whenever a year finishes
+let yearWorkerRunning = false;
+let lastBricksetReqAt = 0;
+
+const singleSetPriceCache = new Map(); // normalizedSetNum -> { fetchedAt, entry }
+const singleSetPriceInFlight = new Map(); // normalizedSetNum -> Promise<PriceEntry | null>
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function parsePositivePrice(raw) {
+  const n = Number.parseFloat(String(raw ?? '').replace(/[^0-9.]/g, ''));
+  if (!Number.isFinite(n) || n <= 0) return null;
+  return Math.round(n * 100) / 100;
+}
+
+function isYearFresh(year) {
+  const cached = yearPriceCache.get(year);
+  return Boolean(cached && Date.now() - cached.fetchedAt < LIVE_PRICE_CACHE_TTL_MS);
+}
+
+async function politeBricksetFetch(url, headers, timeoutMs = 12000) {
+  const minGapMs = 1100;
+  const elapsed = Date.now() - lastBricksetReqAt;
+  if (elapsed < minGapMs) {
+    await sleep(minGapMs - elapsed);
+  }
+  lastBricksetReqAt = Date.now();
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const resp = await fetch(url, { signal: controller.signal, headers });
+    clearTimeout(timeout);
+    return resp;
+  } catch (err) {
+    clearTimeout(timeout);
+    throw err;
+  }
+}
+
+async function fetchYearPriceMapWithRetry(year) {
+  const ua = 'BrickVault-Collector/1.0 (+https://brickvault-lego-240486710931.us-east1.run.app)';
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const pageResp = await politeBricksetFetch(`https://brickset.com/sets/year-${year}`, {
+        'User-Agent': ua,
+        Accept: 'text/html',
+      });
+      if (pageResp.status === 429) {
+        await sleep(4500 * (attempt + 1));
+        continue;
+      }
+      if (!pageResp.ok) throw new Error(`Brickset page HTTP ${pageResp.status}`);
+      await pageResp.text();
+
+      const setCookies =
+        typeof pageResp.headers.getSetCookie === 'function'
+          ? pageResp.headers.getSetCookie()
+          : [pageResp.headers.get('set-cookie')].filter(Boolean);
+      const cookieHeader = setCookies
+        .map((c) => String(c).split(';')[0].trim())
+        .filter(Boolean)
+        .join('; ');
+
+      const csvResp = await politeBricksetFetch('https://brickset.com/exportscripts/sets/list', {
+        'User-Agent': ua,
+        Accept: 'text/csv,*/*',
+        ...(cookieHeader ? { Cookie: cookieHeader } : {}),
+      });
+      if (csvResp.status === 429) {
+        await sleep(4500 * (attempt + 1));
+        continue;
+      }
+      if (!csvResp.ok) throw new Error(`Brickset CSV HTTP ${csvResp.status}`);
+
+      const csvText = await csvResp.text();
+      const rows = parseCsvRecords(csvText);
+      const todayUtc = formatUtcDate(new Date());
+      const bySetNumber = new Map();
+
+      for (const row of rows) {
+        const number = String(row.Number || '').trim();
+        const variant = String(row.Variant || '1').trim() || '1';
+        if (!number) continue;
+
+        const fullNum = `${number}-${variant}`;
+        const retailPrice = parsePositivePrice(row.USRetailPrice);
+        const marketValueSealed = parsePositivePrice(row.BrickLinkSoldPriceNew);
+        const marketValueUsed = parsePositivePrice(row.BrickLinkSoldPriceUsed);
+        const exitDate = parseBricksetDate(row.ExitDate);
+        const retired = exitDate ? exitDate < todayUtc : null;
+        const imageFilename = String(row.ImageFilename || '').trim();
+        const imageUrl = imageFilename
+          ? `https://images.brickset.com/sets/images/${encodeURIComponent(imageFilename)}.jpg`
+          : '';
+
+        const entry = {
+          setNumber: fullNum,
+          retailPrice,
+          marketValueUsed,
+          marketValueSealed,
+          retired,
+          imageUrl,
+        };
+
+        bySetNumber.set(fullNum.toUpperCase(), entry);
+        if (variant === '1' && !bySetNumber.has(number.toUpperCase())) {
+          bySetNumber.set(number.toUpperCase(), entry);
+        }
+      }
+
+      yearPriceCache.set(year, { fetchedAt: Date.now(), bySetNumber });
+      return bySetNumber;
+    } catch (err) {
+      if (attempt === 2) {
+        console.error(`Live price year CSV fetch failed for ${year}:`, err?.message || err);
+      } else {
+        await sleep(2500 * (attempt + 1));
+      }
+    }
+  }
+  return null;
+}
+
+function notifyYearListeners() {
+  for (const fn of Array.from(yearListeners)) {
+    try {
+      fn();
+    } catch {
+      // ignore listener errors
+    }
+  }
+}
+
+async function runYearQueueWorker() {
+  if (yearWorkerRunning) return;
+  yearWorkerRunning = true;
+  try {
+    while (yearQueue.length > 0) {
+      const year = yearQueue.shift();
+      if (!isYearFresh(year)) {
+        await fetchYearPriceMapWithRetry(year);
+      }
+      yearQueuedSet.delete(year);
+      notifyYearListeners();
+    }
+  } finally {
+    yearWorkerRunning = false;
+  }
+}
+
+function enqueueYearsForLivePrices(years) {
+  let added = false;
+  for (const y of years) {
+    if (!Number.isInteger(y) || y < 1950 || y > 2035) continue;
+    if (isYearFresh(y) || yearQueuedSet.has(y)) continue;
+    yearQueuedSet.add(y);
+    yearQueue.push(y);
+    added = true;
+  }
+  if (added || (yearQueue.length > 0 && !yearWorkerRunning)) {
+    void runYearQueueWorker();
+  }
+}
+
+function waitForYearProgress(years, maxWaitMs) {
+  return new Promise((resolve) => {
+    const allDone = () => years.every((y) => isYearFresh(y) || !yearQueuedSet.has(y));
+    if (allDone()) {
+      resolve();
+      return;
+    }
+    const timer = setTimeout(() => {
+      yearListeners.delete(onTick);
+      resolve();
+    }, maxWaitMs);
+
+    const onTick = () => {
+      if (allDone()) {
+        clearTimeout(timer);
+        yearListeners.delete(onTick);
+        resolve();
+      }
+    };
+    yearListeners.add(onTick);
+  });
+}
+
+async function getCachedSingleSetPrice(rawSetNum) {
+  const clean = String(rawSetNum || '').trim();
+  if (!/^[A-Za-z0-9-]{2,20}$/.test(clean)) return null;
+  const key = (clean.includes('-') ? clean : `${clean}-1`).toUpperCase();
+
+  const cached = singleSetPriceCache.get(key);
+  if (cached && Date.now() - cached.fetchedAt < LIVE_PRICE_CACHE_TTL_MS) {
+    return cached.entry;
+  }
+
+  if (singleSetPriceInFlight.has(key)) {
+    return singleSetPriceInFlight.get(key);
+  }
+
+  const promise = (async () => {
+    try {
+      const meta = await fetchBricksetSetMetadata(clean);
+      const entry = meta
+        ? {
+            setNumber: meta.setNumber,
+            retailPrice: parsePositivePrice(meta.retailPrice),
+            marketValueUsed: parsePositivePrice(meta.marketValueUsed),
+            marketValueSealed: parsePositivePrice(meta.marketValueSealed),
+            retired: typeof meta.retired === 'boolean' ? meta.retired : null,
+            imageUrl: meta.imageUrl || '',
+          }
+        : null;
+      singleSetPriceCache.set(key, { fetchedAt: Date.now(), entry });
+      return entry;
+    } catch {
+      return cached ? cached.entry : null;
+    } finally {
+      singleSetPriceInFlight.delete(key);
+    }
+  })();
+
+  singleSetPriceInFlight.set(key, promise);
+  return promise;
+}
+
+/**
+ * Batch live pricing lookup for a user's LEGO collection on app load.
+ * Uses a polite rate-limited Brickset year-catalog queue with 12-hour caching.
+ * Returns cached prices immediately and signals `complete: false` while remaining years warm.
+ */
+app.post('/api/live-prices', async (req, res) => {
+  const rawList = Array.isArray(req.body?.sets) ? req.body.sets : [];
+  if (rawList.length === 0) {
+    return res.json({ fetchedAt: new Date().toISOString(), complete: true, matched: 0, pendingYears: 0, prices: {} });
+  }
+
+  const requested = [];
+  const seenKeys = new Set();
+  const yearCounts = new Map();
+
+  for (const item of rawList.slice(0, 500)) {
+    const rawNum =
+      typeof item === 'string'
+        ? item.trim()
+        : String(item?.setNumber || '').trim();
+    if (!/^[A-Za-z0-9-]{2,20}$/.test(rawNum)) continue;
+    const normKey = rawNum.toUpperCase();
+    if (seenKeys.has(normKey)) continue;
+    seenKeys.add(normKey);
+
+    const yr = typeof item === 'object' && item !== null ? Number(item.year) : NaN;
+    const validYear = Number.isInteger(yr) && yr >= 1950 && yr <= 2035 ? yr : null;
+    if (validYear) {
+      yearCounts.set(validYear, (yearCounts.get(validYear) || 0) + 1);
+    }
+
+    requested.push({ rawNum, normKey, year: validYear });
+  }
+
+  // Prioritize years that cover the most sets in the user's collection first
+  const prioritizedYears = Array.from(yearCounts.entries())
+    .sort((a, b) => b[1] - a[1] || b[0] - a[0])
+    .map(([y]) => y);
+
+  const uncachedYears = prioritizedYears.filter((y) => !isYearFresh(y));
+  if (uncachedYears.length > 0) {
+    enqueueYearsForLivePrices(uncachedYears);
+    // Wait briefly so fast/small requests finish on the first call, while large cold starts return progressively
+    await waitForYearProgress(uncachedYears, 4500);
+  }
+
+  const prices = {};
+  const missingAfterCachedYears = [];
+
+  for (const item of requested) {
+    const withVariant = item.normKey.includes('-') ? item.normKey : `${item.normKey}-1`;
+    let entry = null;
+
+    if (item.year && yearPriceCache.has(item.year)) {
+      const ym = yearPriceCache.get(item.year).bySetNumber;
+      entry = ym.get(item.normKey) || ym.get(withVariant) || null;
+    }
+    if (!entry) {
+      for (const cached of yearPriceCache.values()) {
+        const hit = cached.bySetNumber.get(item.normKey) || cached.bySetNumber.get(withVariant);
+        if (hit) {
+          entry = hit;
+          break;
+        }
+      }
+    }
+
+    if (entry) {
+      prices[item.rawNum] = entry;
+    } else if (!item.year || isYearFresh(item.year)) {
+      missingAfterCachedYears.push(item);
+    }
+  }
+
+  const pendingYears = prioritizedYears.filter((y) => !isYearFresh(y) && yearQueuedSet.has(y)).length;
+
+  // For sets whose release year wasn't matched (or had no year), do a small polite fallback once years are done
+  if (pendingYears === 0 && missingAfterCachedYears.length > 0 && missingAfterCachedYears.length <= 5) {
+    for (const item of missingAfterCachedYears) {
+      const entry = await getCachedSingleSetPrice(item.rawNum);
+      if (entry) {
+        prices[item.rawNum] = entry;
+      }
+    }
+  }
+
+  res.setHeader('Cache-Control', 'no-cache');
+  return res.json({
+    fetchedAt: new Date().toISOString(),
+    complete: pendingYears === 0,
+    matched: Object.keys(prices).length,
+    pendingYears,
+    prices,
+  });
+});
+
 /**
  * Resolve a scanned LEGO instruction manual QR code URL, box UPC/EAN barcode, or set number.
  * Preserves any scanned official LEGO URL as insidersUrl for 1-tap Insiders points registration.

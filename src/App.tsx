@@ -40,6 +40,7 @@ export function App() {
     user,
     isPreview,
     seeding,
+    livePricesLoading,
     errorMsg,
     authPopupError,
     sets,
@@ -144,46 +145,6 @@ export function App() {
     const ok = await saveSet({ ...item, storageMedium: nextStorage }, item.id);
     if (ok) {
       showToast(`Moved ${item.name} to ${nextStorage}`);
-    }
-  };
-
-  const handleRefreshSetPricing = async (item: LegoSet) => {
-    try {
-      const resp = await fetch(`/api/lookup-set/${encodeURIComponent(item.setNumber)}`);
-      if (!resp.ok) {
-        showToast(`No live pricing match found for ${item.setNumber}`);
-        return;
-      }
-      const live = await resp.json();
-      const nextRetail =
-        live.retailPrice !== null && live.retailPrice !== undefined
-          ? Number(live.retailPrice)
-          : item.retailPrice;
-      const nextUsed =
-        live.marketValueUsed !== null && live.marketValueUsed !== undefined
-          ? Number(live.marketValueUsed)
-          : item.marketValueUsed || Math.round(nextRetail * 0.85);
-      const nextSealed =
-        live.marketValueSealed !== null && live.marketValueSealed !== undefined
-          ? Number(live.marketValueSealed)
-          : item.marketValueSealed || nextRetail;
-
-      const ok = await saveSet(
-        {
-          ...item,
-          retailPrice: nextRetail,
-          marketValueUsed: nextUsed,
-          marketValueSealed: nextSealed,
-          retired: typeof live.retired === 'boolean' ? live.retired : item.retired,
-          imageUrl: item.imageUrl || live.imageUrl || '',
-        },
-        item.id
-      );
-      if (ok) {
-        showToast(`Refreshed live market values for ${item.name}`);
-      }
-    } catch {
-      showToast('Could not reach live pricing service');
     }
   };
 
@@ -493,10 +454,10 @@ export function App() {
           setItem={liveSelectedSet}
           valMode={valMode}
           costMode={costMode}
+          livePricesLoading={livePricesLoading}
           onClose={() => setSelectedSet(null)}
           onEdit={(s) => setEditingSet(s)}
           onQuickStorageChange={handleQuickStorage}
-          onRefreshPricing={handleRefreshSetPricing}
           onDelete={handleDeleteSet}
         />
       )}

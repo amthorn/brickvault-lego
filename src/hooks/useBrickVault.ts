@@ -654,8 +654,152 @@ export function useBrickVault() {
       .sort((a, b) => a.setName.localeCompare(b.setName));
   }, [cloudBagHeaders, cloudBagEntries]);
 
-  const activeSets = user ? (cloudSets.length > 0 || !seeding ? cloudSets : previewSets) : previewSets;
+  const baseSets = user ? (cloudSets.length > 0 || !seeding ? cloudSets : previewSets) : previewSets;
   const activeBags = user ? (assembledCloudBags.length > 0 || !seeding ? assembledCloudBags : previewBags) : previewBags;
+
+  type LivePriceRecord = {
+    retailPrice: number | null;
+    marketValueUsed: number | null;
+    marketValueSealed: number | null;
+    retired: boolean | null;
+    imageUrl?: string;
+  };
+
+  const [livePricesByKey, setLivePricesByKey] = useState<Record<string, LivePriceRecord>>({});
+  const [livePricesLoading, setLivePricesLoading] = useState(false);
+  const [livePricesUpdatedAt, setLivePricesUpdatedAt] = useState<string | null>(null);
+  const requestedLiveKeysRef = useRef<Set<string>>(new Set());
+  const inFlightLiveFetchesRef = useRef(0);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!authReady) return;
+    if (user && loadingCloud) return;
+    if (baseSets.length === 0) return;
+
+    const pending = baseSets.filter((s) => {
+      const key = s.setNumber.trim().toUpperCase();
+      return key.length > 0 && !requestedLiveKeysRef.current.has(key);
+    });
+
+    if (pending.length === 0) return;
+
+    const pendingKeys = pending.map((s) => s.setNumber.trim().toUpperCase());
+    for (const k of pendingKeys) {
+      requestedLiveKeysRef.current.add(k);
+    }
+
+    const fetchBatch = async (
+      targets: Array<{ setNumber: string; year: number }>,
+      attempt = 0
+    ) => {
+      if (!isMountedRef.current || targets.length === 0) return;
+      inFlightLiveFetchesRef.current += 1;
+      setLivePricesLoading(true);
+      let scheduledNext = false;
+      try {
+        const resp = await fetch('/api/live-prices', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sets: targets }),
+        });
+        if (!resp.ok || !isMountedRef.current) return;
+        const data = await resp.json();
+        if (!isMountedRef.current || !data || typeof data.prices !== 'object' || !data.prices) {
+          return;
+        }
+        const incoming: Record<string, LivePriceRecord> = {};
+        for (const [rawKey, entry] of Object.entries(
+          data.prices as Record<string, LivePriceRecord>
+        )) {
+          if (entry && typeof entry === 'object') {
+            incoming[rawKey.trim().toUpperCase()] = entry;
+          }
+        }
+        if (Object.keys(incoming).length > 0) {
+          setLivePricesByKey((prev) => ({ ...prev, ...incoming }));
+        }
+        if (typeof data.fetchedAt === 'string') {
+          setLivePricesUpdatedAt(data.fetchedAt);
+        }
+
+        // If the server is still warming remaining Brickset year catalogs, progressively pull the rest
+        if (data.complete === false && attempt < 20) {
+          const remaining = targets.filter(
+            (t) => !(t.setNumber.trim().toUpperCase() in incoming)
+          );
+          if (remaining.length > 0 && isMountedRef.current) {
+            scheduledNext = true;
+            window.setTimeout(() => {
+              void fetchBatch(remaining, attempt + 1);
+            }, 2500);
+          }
+        }
+      } catch {
+        // Keep stored prices gracefully if offline or live service unreachable
+      } finally {
+        inFlightLiveFetchesRef.current = Math.max(0, inFlightLiveFetchesRef.current - 1);
+        if (isMountedRef.current && !scheduledNext && inFlightLiveFetchesRef.current === 0) {
+          setLivePricesLoading(false);
+        }
+      }
+    };
+
+    void fetchBatch(pending.map((s) => ({ setNumber: s.setNumber, year: s.year })));
+  }, [authReady, user, loadingCloud, baseSets]);
+
+  const activeSets = useMemo(() => {
+    if (Object.keys(livePricesByKey).length === 0) return baseSets;
+    return baseSets.map((s) => {
+      const live = livePricesByKey[s.setNumber.trim().toUpperCase()];
+      if (!live) return s;
+
+      const retailPrice =
+        live.retailPrice !== null && Number.isFinite(live.retailPrice) && live.retailPrice > 0
+          ? live.retailPrice
+          : s.retailPrice;
+      const marketValueUsed =
+        live.marketValueUsed !== null &&
+        Number.isFinite(live.marketValueUsed) &&
+        live.marketValueUsed > 0
+          ? live.marketValueUsed
+          : s.marketValueUsed;
+      const marketValueSealed =
+        live.marketValueSealed !== null &&
+        Number.isFinite(live.marketValueSealed) &&
+        live.marketValueSealed > 0
+          ? live.marketValueSealed
+          : s.marketValueSealed;
+      const retired = typeof live.retired === 'boolean' ? live.retired : s.retired;
+      const imageUrl = s.imageUrl || live.imageUrl || '';
+
+      if (
+        retailPrice === s.retailPrice &&
+        marketValueUsed === s.marketValueUsed &&
+        marketValueSealed === s.marketValueSealed &&
+        retired === s.retired &&
+        imageUrl === s.imageUrl
+      ) {
+        return s;
+      }
+
+      return {
+        ...s,
+        retailPrice,
+        marketValueUsed,
+        marketValueSealed,
+        retired,
+        imageUrl,
+      };
+    });
+  }, [baseSets, livePricesByKey]);
 
   return {
     user,
@@ -663,6 +807,8 @@ export function useBrickVault() {
     isPreview: !user,
     loadingCloud,
     seeding,
+    livePricesLoading,
+    livePricesUpdatedAt,
     errorMsg,
     authPopupError,
     sets: activeSets,
