@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { ExternalLink, Loader2, QrCode, Search, Sparkles, X } from 'lucide-react';
 import { LegoSet, ScanLookupResult, UpcomingLegoSet } from '../types';
+import { formatMoney, formatMoneyExact } from '../utils/stats';
 
 interface SetFormSheetProps {
   initial?: LegoSet | null;
@@ -81,25 +82,27 @@ export const SetFormSheet: React.FC<SetFormSheetProps> = ({
       ? String(initial.actuallyPaid)
       : ''
   );
-  const [retailPrice, setRetailPrice] = useState(
-    String(
-      initial?.retailPrice ??
-        upcomingPrefill?.retailPrice ??
-        scanResult?.metadata?.retailPrice ??
-        ''
-    )
+  const [retailPrice, setRetailPrice] = useState<number | null>(
+    initial?.retailPrice ??
+      upcomingPrefill?.retailPrice ??
+      scanResult?.metadata?.retailPrice ??
+      null
   );
-  const [marketValueUsed, setMarketValueUsed] = useState(
-    String(initial?.marketValueUsed ?? scanResult?.metadata?.marketValueUsed ?? '')
+  const [marketValueUsed, setMarketValueUsed] = useState<number | null>(
+    initial?.marketValueUsed ?? scanResult?.metadata?.marketValueUsed ?? null
   );
-  const [marketValueSealed, setMarketValueSealed] = useState(
-    String(
-      initial?.marketValueSealed ??
-        upcomingPrefill?.retailPrice ??
-        scanResult?.metadata?.marketValueSealed ??
-        ''
-    )
+  const [marketValueSealed, setMarketValueSealed] = useState<number | null>(
+    initial?.marketValueSealed ??
+      upcomingPrefill?.retailPrice ??
+      scanResult?.metadata?.marketValueSealed ??
+      null
   );
+  const [livePricingSetNum, setLivePricingSetNum] = useState<string | null>(() => {
+    if (scanResult?.metadata?.setNumber) return scanResult.metadata.setNumber;
+    if (upcomingPrefill?.setNumber) return upcomingPrefill.setNumber;
+    if (initial?.setNumber) return initial.setNumber;
+    return null;
+  });
   const [storageMedium, setStorageMedium] = useState(
     initial?.storageMedium || 'Bags'
   );
@@ -171,13 +174,16 @@ export const SetFormSheet: React.FC<SetFormSheetProps> = ({
     if (scanResult.metadata?.partCount) setPartCount(String(scanResult.metadata.partCount));
     if (scanResult.metadata?.theme) setTheme(scanResult.metadata.theme);
     if (scanResult.metadata?.retailPrice !== null && scanResult.metadata?.retailPrice !== undefined) {
-      setRetailPrice(String(scanResult.metadata.retailPrice));
+      setRetailPrice(scanResult.metadata.retailPrice);
     }
     if (scanResult.metadata?.marketValueUsed !== null && scanResult.metadata?.marketValueUsed !== undefined) {
-      setMarketValueUsed(String(scanResult.metadata.marketValueUsed));
+      setMarketValueUsed(scanResult.metadata.marketValueUsed);
     }
     if (scanResult.metadata?.marketValueSealed !== null && scanResult.metadata?.marketValueSealed !== undefined) {
-      setMarketValueSealed(String(scanResult.metadata.marketValueSealed));
+      setMarketValueSealed(scanResult.metadata.marketValueSealed);
+    }
+    if (scanResult.metadata?.setNumber) {
+      setLivePricingSetNum(scanResult.metadata.setNumber);
     }
     if (scanResult.metadata?.ageRating) setAgeRating(scanResult.metadata.ageRating);
     if (typeof scanResult.metadata?.retired === 'boolean') setRetired(scanResult.metadata.retired);
@@ -202,20 +208,25 @@ export const SetFormSheet: React.FC<SetFormSheetProps> = ({
         if (data.year) setYear(String(data.year));
         if (data.partCount) setPartCount(String(data.partCount));
         if (data.theme) setTheme(data.theme);
-        if (data.retailPrice !== null && data.retailPrice !== undefined) {
-          setRetailPrice(String(data.retailPrice));
-        }
-        if (data.marketValueUsed !== null && data.marketValueUsed !== undefined) {
-          setMarketValueUsed(String(data.marketValueUsed));
-        }
-        if (data.marketValueSealed !== null && data.marketValueSealed !== undefined) {
-          setMarketValueSealed(String(data.marketValueSealed));
-        }
+        setRetailPrice(
+          data.retailPrice !== null && data.retailPrice !== undefined ? Number(data.retailPrice) : null
+        );
+        setMarketValueUsed(
+          data.marketValueUsed !== null && data.marketValueUsed !== undefined
+            ? Number(data.marketValueUsed)
+            : null
+        );
+        setMarketValueSealed(
+          data.marketValueSealed !== null && data.marketValueSealed !== undefined
+            ? Number(data.marketValueSealed)
+            : null
+        );
+        setLivePricingSetNum(data.setNumber || clean);
         if (data.ageRating) setAgeRating(data.ageRating);
         if (typeof data.retired === 'boolean') setRetired(data.retired);
         if (data.imageUrl) setImageUrl(data.imageUrl);
         if (data.setUrl) setSetUrl(data.setUrl);
-        setLookupMsg(`Auto-filled ${data.name || clean}`);
+        setLookupMsg(`Auto-filled ${data.name || clean} & live market values`);
       }
     } catch {
       setLookupMsg('Could not reach lookup service — enter details manually.');
@@ -234,10 +245,54 @@ export const SetFormSheet: React.FC<SetFormSheetProps> = ({
     if (!name.trim()) return;
 
     setSaving(true);
-    const retail = Number(retailPrice) || 0;
+
+    // Automatically fetch live MSRP and market values if not yet pulled for this set number
+    let resolvedRetail = retailPrice;
+    let resolvedUsed = marketValueUsed;
+    let resolvedSealed = marketValueSealed;
+    let resolvedImage = imageUrl.trim();
+    let resolvedSetUrl = setUrl.trim();
+    let resolvedRetired = retired;
+
+    const normalizedForCompare = cleanNum.includes('-') ? cleanNum : `${cleanNum}-1`;
+    const needsLivePricing =
+      !livePricingSetNum ||
+      (livePricingSetNum !== cleanNum && livePricingSetNum !== normalizedForCompare) ||
+      (resolvedRetail === null && resolvedUsed === null && resolvedSealed === null);
+
+    if (needsLivePricing) {
+      try {
+        const resp = await fetch(`/api/lookup-set/${encodeURIComponent(cleanNum)}`);
+        if (resp.ok) {
+          const live = await resp.json();
+          if (live.retailPrice !== null && live.retailPrice !== undefined) {
+            resolvedRetail = Number(live.retailPrice);
+          }
+          if (live.marketValueUsed !== null && live.marketValueUsed !== undefined) {
+            resolvedUsed = Number(live.marketValueUsed);
+          }
+          if (live.marketValueSealed !== null && live.marketValueSealed !== undefined) {
+            resolvedSealed = Number(live.marketValueSealed);
+          }
+          if (!resolvedImage && live.imageUrl) resolvedImage = live.imageUrl;
+          if (!resolvedSetUrl && live.setUrl) resolvedSetUrl = live.setUrl;
+          if (!initial && typeof live.retired === 'boolean') resolvedRetired = live.retired;
+        }
+      } catch {
+        // Proceed gracefully with existing values if offline
+      }
+    }
+
+    const retail = resolvedRetail !== null && Number.isFinite(resolvedRetail) ? resolvedRetail : 0;
     const paid = actuallyPaid.trim() === '' ? null : Number(actuallyPaid);
-    const used = marketValueUsed.trim() === '' ? Math.round(retail * 0.85) : Number(marketValueUsed);
-    const sealed = marketValueSealed.trim() === '' ? retail : Number(marketValueSealed);
+    const used =
+      resolvedUsed !== null && Number.isFinite(resolvedUsed)
+        ? resolvedUsed
+        : retail > 0
+          ? Math.round(retail * 0.85)
+          : 0;
+    const sealed =
+      resolvedSealed !== null && Number.isFinite(resolvedSealed) ? resolvedSealed : retail;
 
     const ok = await onSave(
       {
@@ -264,10 +319,10 @@ export const SetFormSheet: React.FC<SetFormSheetProps> = ({
         haveBox,
         repetitiveness,
         ageRating: ageRating.trim(),
-        retired,
+        retired: resolvedRetired,
         notes: notes.trim(),
-        imageUrl: imageUrl.trim(),
-        setUrl: setUrl.trim() || `https://rebrickable.com/sets/${cleanNum}/`,
+        imageUrl: resolvedImage,
+        setUrl: resolvedSetUrl || `https://brickset.com/sets/${encodeURIComponent(normalizedForCompare)}`,
       },
       initial?.id,
       insidersUrl
@@ -416,58 +471,58 @@ export const SetFormSheet: React.FC<SetFormSheetProps> = ({
               </div>
             </div>
 
-            <div className="form-row-2">
-              <div className="field">
-                <label htmlFor="f-paid">Actually Paid ($)</label>
-                <input
-                  id="f-paid"
-                  type="number"
-                  step="0.01"
-                  min={0}
-                  placeholder="Blank if unknown, 0 for gift"
-                  value={actuallyPaid}
-                  onChange={(e) => setActuallyPaid(e.target.value)}
-                />
-              </div>
-              <div className="field">
-                <label htmlFor="f-retail">Retail MSRP ($)</label>
-                <input
-                  id="f-retail"
-                  type="number"
-                  step="0.01"
-                  min={0}
-                  placeholder="199.99"
-                  value={retailPrice}
-                  onChange={(e) => setRetailPrice(e.target.value)}
-                />
-              </div>
+            <div className="field">
+              <label htmlFor="f-paid">Actually Paid ($)</label>
+              <input
+                id="f-paid"
+                type="number"
+                step="0.01"
+                min={0}
+                placeholder="Blank if unknown, 0 for gift"
+                value={actuallyPaid}
+                onChange={(e) => setActuallyPaid(e.target.value)}
+              />
             </div>
 
-            <div className="form-row-2">
-              <div className="field">
-                <label htmlFor="f-used">Est. Value Built/Used ($)</label>
-                <input
-                  id="f-used"
-                  type="number"
-                  step="0.01"
-                  min={0}
-                  placeholder="Auto from MSRP if blank"
-                  value={marketValueUsed}
-                  onChange={(e) => setMarketValueUsed(e.target.value)}
-                />
+            <div className="live-valuation-box" aria-live="polite">
+              <div className="live-valuation-head">
+                <span>Live Market Valuation</span>
+                <span className="mono">Auto-populated</span>
               </div>
-              <div className="field">
-                <label htmlFor="f-sealed">Est. Value New/Sealed ($)</label>
-                <input
-                  id="f-sealed"
-                  type="number"
-                  step="0.01"
-                  min={0}
-                  placeholder="Auto from MSRP if blank"
-                  value={marketValueSealed}
-                  onChange={(e) => setMarketValueSealed(e.target.value)}
-                />
-              </div>
+              {retailPrice !== null || marketValueUsed !== null || marketValueSealed !== null ? (
+                <div className="live-valuation-grid">
+                  <div>
+                    <div className="live-val-lbl">Retail MSRP</div>
+                    <div className="live-val-num mono">
+                      {retailPrice !== null ? formatMoneyExact(retailPrice) : '—'}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="live-val-lbl">Est. Built/Used</div>
+                    <div className="live-val-num mono">
+                      {marketValueUsed !== null
+                        ? formatMoney(marketValueUsed)
+                        : retailPrice !== null
+                          ? formatMoney(Math.round(retailPrice * 0.85))
+                          : '—'}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="live-val-lbl">Est. Sealed</div>
+                    <div className="live-val-num mono">
+                      {marketValueSealed !== null
+                        ? formatMoney(marketValueSealed)
+                        : retailPrice !== null
+                          ? formatMoney(retailPrice)
+                          : '—'}
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div style={{ fontSize: 12.5, color: 'var(--ink-secondary)' }}>
+                  MSRP and estimated Built/Used &amp; Sealed values populate automatically from live data when you scan, tap Auto-Fill, or save.
+                </div>
+              )}
             </div>
 
             <div className="form-row-2">

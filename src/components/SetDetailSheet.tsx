@@ -4,6 +4,7 @@ import {
   ExternalLink,
   Package,
   Pencil,
+  RefreshCw,
   Trash2,
   X,
 } from 'lucide-react';
@@ -27,6 +28,7 @@ interface SetDetailSheetProps {
   onClose: () => void;
   onEdit: (s: LegoSet) => void;
   onQuickStorageChange: (s: LegoSet, nextStorage: string) => Promise<void>;
+  onRefreshPricing: (s: LegoSet) => Promise<void>;
   onDelete: (s: LegoSet) => Promise<void>;
 }
 
@@ -39,10 +41,12 @@ export const SetDetailSheet: React.FC<SetDetailSheetProps> = ({
   onClose,
   onEdit,
   onQuickStorageChange,
+  onRefreshPricing,
   onDelete,
 }) => {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [refreshingPrice, setRefreshingPrice] = useState(false);
 
   const currentVal = getSetValue(setItem, valMode);
   const { gain, roiPct } = getSetRoi(setItem, valMode, costMode);
@@ -57,6 +61,13 @@ export const SetDetailSheet: React.FC<SetDetailSheetProps> = ({
     setBusy(true);
     await onQuickStorageChange(setItem, medium);
     setBusy(false);
+  };
+
+  const handleRefreshPrice = async () => {
+    if (refreshingPrice) return;
+    setRefreshingPrice(true);
+    await onRefreshPricing(setItem);
+    setRefreshingPrice(false);
   };
 
   const handleDelete = async () => {
@@ -122,6 +133,30 @@ export const SetDetailSheet: React.FC<SetDetailSheetProps> = ({
             ) : (
               <Package size={56} color="#a8a29e" />
             )}
+          </div>
+
+          <div
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              marginBottom: 8,
+              gap: 8,
+            }}
+          >
+            <span style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--ink-secondary)' }}>
+              LIVE VALUATION &amp; MSRP
+            </span>
+            <button
+              type="button"
+              className="btn-secondary"
+              style={{ padding: '5px 10px', fontSize: 11.5, borderRadius: 999 }}
+              disabled={refreshingPrice}
+              onClick={handleRefreshPrice}
+            >
+              <RefreshCw size={12} className={refreshingPrice ? 'spin' : ''} />
+              {refreshingPrice ? 'Updating…' : 'Refresh Live Prices'}
+            </button>
           </div>
 
           {/* 4-Way Price & Valuation Grid */}
@@ -287,7 +322,8 @@ export const SetDetailSheet: React.FC<SetDetailSheetProps> = ({
                 className="btn-secondary"
                 style={{ textDecoration: 'none', flex: 1 }}
               >
-                Rebrickable <ExternalLink size={14} />
+                {setItem.setUrl.includes('brickset.com') ? 'Brickset' : 'Rebrickable'}{' '}
+                <ExternalLink size={14} />
               </a>
             )}
             <a
@@ -318,7 +354,7 @@ export const SetDetailSheet: React.FC<SetDetailSheetProps> = ({
               style={{ flex: 1 }}
               onClick={() => onEdit(setItem)}
             >
-              <Pencil size={15} /> Edit Set & Values
+              <Pencil size={15} /> Edit Set
             </button>
             {!confirmDelete ? (
               <button

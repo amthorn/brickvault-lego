@@ -2159,5 +2159,52 @@ textarea {
   color: #fbbf24;
 }
 
+/* Read-only Live Valuation Box inside Add/Edit Set Form */
+.live-valuation-box {
+  background: var(--surface-subtle);
+  border: 1px dashed var(--border-strong);
+  border-radius: 13px;
+  padding: 11px 13px;
+}
+
+.live-valuation-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ink-secondary);
+  margin-bottom: 8px;
+}
+
+.live-valuation-head .mono {
+  font-size: 10.5px;
+  color: var(--gain);
+  background: var(--gain-soft);
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+}
+
+.live-valuation-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+.live-val-lbl {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--ink-tertiary);
+}
+
+.live-val-num {
+  font-size: 15px;
+  font-weight: 800;
+  color: var(--ink);
+  margin-top: 2px;
+}
+
+
 
 
