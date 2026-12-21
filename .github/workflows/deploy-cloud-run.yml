@@ -1,0 +1,97 @@
+name: Build & Deploy to Cloud Run
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-cloud-run-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-check:
+    name: Type-check & Build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Type-check, build, and syntax check server
+        run: |
+          bun run build
+          node --check server.js
+
+  deploy:
+    name: Deploy to Cloud Run
+    needs: build-check
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Build production bundle & prune devDependencies
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+          node --check server.js
+          rm -rf node_modules
+          bun install --production --frozen-lockfile
+
+      - name: Authenticate to Google Cloud (Workload Identity Federation)
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: projects/240486710931/locations/global/workloadIdentityPools/github-actions/providers/github-oidc
+          service_account: github-cloudrun-deployer@brickvault-lego-2026.iam.gserviceaccount.com
+
+      - name: Set up Cloud SDK (with alpha component)
+        uses: google-github-actions/setup-gcloud@v2
+        with:
+          install_components: alpha
+
+      - name: Deploy to Cloud Run
+        run: |
+          gcloud alpha run deploy brickvault-lego \
+            --project=brickvault-lego-2026 \
+            --source . \
+            --no-build \
+            --base-image=nodejs22 \
+            --run-upload \
+            --region=us-east1 \
+            --allow-unauthenticated \
+            --labels=managed-by=antigravity \
+            --quiet
+
+      - name: Verify live health endpoint
+        run: |
+          curl -fsS https://brickvault-lego-240486710931.us-east1.run.app/api/health
+          echo ""
