@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, ExternalLink, Image as ImageIcon, Loader2, QrCode, Search, Sparkles, X } from 'lucide-react';
 import { LegoSet, ScanLookupResult, UpcomingLegoSet } from '../types';
-import { formatMoney, formatMoneyExact } from '../utils/stats';
+import { formatMoney, formatMoneyExact, getLegoComUrl } from '../utils/stats';
 
 interface SetFormSheetProps {
   initial?: LegoSet | null;
@@ -437,6 +437,8 @@ export const SetFormSheet: React.FC<SetFormSheetProps> = ({
     if (ok) onClose();
   };
 
+  const legoComUrl = !initial && scanResult ? getLegoComUrl(setNumber, retired) : null;
+
   return (
     <div className="sheet-backdrop" onClick={onClose} role="dialog" aria-modal="true">
       <div className="sheet-panel" onClick={(e) => e.stopPropagation()}>
@@ -471,16 +473,41 @@ export const SetFormSheet: React.FC<SetFormSheetProps> = ({
                 <div style={{ fontSize: 12.5, color: 'var(--ink-secondary)', marginBottom: 10 }}>
                   Save this set to your vault, then tap below to open LEGO and claim your 20 Insiders points with the exact QR code you scanned.
                 </div>
-                <a
-                  href={insidersUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="btn-secondary"
-                  style={{ textDecoration: 'none', width: '100%' }}
-                >
-                  Open in LEGO to Claim 20 Insiders Points <ExternalLink size={14} />
-                </a>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <a
+                    href={insidersUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="btn-secondary"
+                    style={{ textDecoration: 'none', width: '100%' }}
+                  >
+                    Open in LEGO to Claim 20 Insiders Points <ExternalLink size={14} />
+                  </a>
+                  {legoComUrl && (
+                    <a
+                      href={legoComUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="btn-secondary"
+                      style={{ textDecoration: 'none', width: '100%' }}
+                    >
+                      View Set on LEGO.com <ExternalLink size={14} />
+                    </a>
+                  )}
+                </div>
               </div>
+            )}
+
+            {!insidersUrl && legoComUrl && (
+              <a
+                href={legoComUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="btn-secondary"
+                style={{ textDecoration: 'none', width: '100%' }}
+              >
+                View Set on LEGO.com <ExternalLink size={14} />
+              </a>
             )}
 
             <div className="field">

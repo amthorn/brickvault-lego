@@ -14,6 +14,7 @@ import {
   formatMoney,
   formatMoneyExact,
   formatNumber,
+  getLegoComUrl,
   getPaidPerPiece,
   getPricePerPiece,
   getSetRoi,
@@ -54,6 +55,14 @@ export const SetDetailSheet: React.FC<SetDetailSheetProps> = ({
 
   const brickEconomyUrl = `https://www.brickeconomy.com/set/${encodeURIComponent(setItem.setNumber)}/`;
   const brickLinkUrl = `https://www.bricklink.com/v2/catalog/catalogitem.page?S=${encodeURIComponent(setItem.setNumber)}`;
+  const isLegoSetUrl = Boolean(
+    setItem.setUrl && /^https?:\/\/([^/]*\.)?lego\.com(\/|$)/i.test(setItem.setUrl)
+  );
+  const legoComUrl = !setItem.retired
+    ? isLegoSetUrl
+      ? setItem.setUrl
+      : getLegoComUrl(setItem.setNumber, false)
+    : null;
 
   const handleStorage = async (medium: string) => {
     if (medium === setItem.storageMedium || busy) return;
@@ -311,15 +320,26 @@ export const SetDetailSheet: React.FC<SetDetailSheetProps> = ({
             </div>
           )}
 
-          {/* External Price Check Links */}
+          {/* External Price & Store Links */}
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 16 }}>
-            {setItem.setUrl && (
+            {legoComUrl && (
+              <a
+                href={legoComUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="btn-secondary"
+                style={{ textDecoration: 'none', flex: '1 1 130px' }}
+              >
+                LEGO.com <ExternalLink size={14} />
+              </a>
+            )}
+            {setItem.setUrl && !isLegoSetUrl && (
               <a
                 href={setItem.setUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="btn-secondary"
-                style={{ textDecoration: 'none', flex: 1 }}
+                style={{ textDecoration: 'none', flex: '1 1 130px' }}
               >
                 {setItem.setUrl.includes('brickset.com') ? 'Brickset' : 'Rebrickable'}{' '}
                 <ExternalLink size={14} />
@@ -330,7 +350,7 @@ export const SetDetailSheet: React.FC<SetDetailSheetProps> = ({
               target="_blank"
               rel="noopener noreferrer"
               className="btn-secondary"
-              style={{ textDecoration: 'none', flex: 1 }}
+              style={{ textDecoration: 'none', flex: '1 1 130px' }}
             >
               BrickEconomy <ExternalLink size={14} />
             </a>
@@ -339,7 +359,7 @@ export const SetDetailSheet: React.FC<SetDetailSheetProps> = ({
               target="_blank"
               rel="noopener noreferrer"
               className="btn-secondary"
-              style={{ textDecoration: 'none', flex: 1 }}
+              style={{ textDecoration: 'none', flex: '1 1 130px' }}
             >
               BrickLink <ExternalLink size={14} />
             </a>

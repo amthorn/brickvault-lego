@@ -206,3 +206,12 @@ export const THEME_COLORS: Record<string, string> = {
 export function getThemeColor(theme: string): string {
   return THEME_COLORS[theme] || '#57534E';
 }
+
+export function getLegoComUrl(setNumber: string, retired = false): string | null {
+  if (retired) return null;
+  const clean = String(setNumber || '').trim();
+  if (!clean) return null;
+  const base = clean.replace(/-\d+$/, '').trim();
+  if (!/^[A-Za-z0-9]{2,20}$/.test(base)) return null;
+  return `https://www.lego.com/en-us/search?q=${encodeURIComponent(base)}`;
+}
