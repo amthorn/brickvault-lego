@@ -72,14 +72,9 @@ export const SetFormSheet: React.FC<SetFormSheetProps> = ({
     String(initial?.partCount ?? upcomingPrefill?.partCount ?? scanResult?.metadata?.partCount ?? '')
   );
   const [theme, setTheme] = useState(
-    initial?.theme ||
-      (upcomingPrefill?.theme && THEMES.includes(upcomingPrefill.theme)
-        ? upcomingPrefill.theme
-        : null) ||
-      (scanResult?.metadata?.theme && THEMES.includes(scanResult.metadata.theme)
-        ? scanResult.metadata.theme
-        : 'Icons')
+    initial?.theme || upcomingPrefill?.theme || scanResult?.metadata?.theme || 'Icons'
   );
+  const themeOptions = theme && !THEMES.includes(theme) ? [theme, ...THEMES] : THEMES;
   const [quantity, setQuantity] = useState(String(initial?.quantity || 1));
   const [actuallyPaid, setActuallyPaid] = useState(
     initial?.actuallyPaid !== null && initial?.actuallyPaid !== undefined
@@ -87,13 +82,23 @@ export const SetFormSheet: React.FC<SetFormSheetProps> = ({
       : ''
   );
   const [retailPrice, setRetailPrice] = useState(
-    String(initial?.retailPrice ?? upcomingPrefill?.retailPrice ?? '')
+    String(
+      initial?.retailPrice ??
+        upcomingPrefill?.retailPrice ??
+        scanResult?.metadata?.retailPrice ??
+        ''
+    )
   );
   const [marketValueUsed, setMarketValueUsed] = useState(
-    String(initial?.marketValueUsed ?? '')
+    String(initial?.marketValueUsed ?? scanResult?.metadata?.marketValueUsed ?? '')
   );
   const [marketValueSealed, setMarketValueSealed] = useState(
-    String(initial?.marketValueSealed ?? upcomingPrefill?.retailPrice ?? '')
+    String(
+      initial?.marketValueSealed ??
+        upcomingPrefill?.retailPrice ??
+        scanResult?.metadata?.marketValueSealed ??
+        ''
+    )
   );
   const [storageMedium, setStorageMedium] = useState(
     initial?.storageMedium || 'Bags'
@@ -115,10 +120,12 @@ export const SetFormSheet: React.FC<SetFormSheetProps> = ({
     initial?.books !== null && initial?.books !== undefined ? String(initial.books) : ''
   );
   const [haveBox, setHaveBox] = useState(initial?.haveBox ?? true);
-  const [retired, setRetired] = useState(initial?.retired ?? false);
+  const [retired, setRetired] = useState(
+    initial?.retired ?? scanResult?.metadata?.retired ?? false
+  );
   const [repetitiveness, setRepetitiveness] = useState(initial?.repetitiveness || '');
   const [ageRating, setAgeRating] = useState(
-    initial?.ageRating || upcomingPrefill?.ageRating || '18+'
+    initial?.ageRating || upcomingPrefill?.ageRating || scanResult?.metadata?.ageRating || '18+'
   );
   const [notes, setNotes] = useState(
     initial?.notes ||
@@ -162,9 +169,18 @@ export const SetFormSheet: React.FC<SetFormSheetProps> = ({
     if (scanResult.metadata?.name) setName(scanResult.metadata.name);
     if (scanResult.metadata?.year) setYear(String(scanResult.metadata.year));
     if (scanResult.metadata?.partCount) setPartCount(String(scanResult.metadata.partCount));
-    if (scanResult.metadata?.theme && THEMES.includes(scanResult.metadata.theme)) {
-      setTheme(scanResult.metadata.theme);
+    if (scanResult.metadata?.theme) setTheme(scanResult.metadata.theme);
+    if (scanResult.metadata?.retailPrice !== null && scanResult.metadata?.retailPrice !== undefined) {
+      setRetailPrice(String(scanResult.metadata.retailPrice));
     }
+    if (scanResult.metadata?.marketValueUsed !== null && scanResult.metadata?.marketValueUsed !== undefined) {
+      setMarketValueUsed(String(scanResult.metadata.marketValueUsed));
+    }
+    if (scanResult.metadata?.marketValueSealed !== null && scanResult.metadata?.marketValueSealed !== undefined) {
+      setMarketValueSealed(String(scanResult.metadata.marketValueSealed));
+    }
+    if (scanResult.metadata?.ageRating) setAgeRating(scanResult.metadata.ageRating);
+    if (typeof scanResult.metadata?.retired === 'boolean') setRetired(scanResult.metadata.retired);
     if (scanResult.metadata?.imageUrl) setImageUrl(scanResult.metadata.imageUrl);
     if (scanResult.metadata?.setUrl) setSetUrl(scanResult.metadata.setUrl);
     if (scanResult.insidersUrl) setInsidersUrl(scanResult.insidersUrl);
@@ -185,7 +201,18 @@ export const SetFormSheet: React.FC<SetFormSheetProps> = ({
         if (data.name) setName(data.name);
         if (data.year) setYear(String(data.year));
         if (data.partCount) setPartCount(String(data.partCount));
-        if (data.theme && THEMES.includes(data.theme)) setTheme(data.theme);
+        if (data.theme) setTheme(data.theme);
+        if (data.retailPrice !== null && data.retailPrice !== undefined) {
+          setRetailPrice(String(data.retailPrice));
+        }
+        if (data.marketValueUsed !== null && data.marketValueUsed !== undefined) {
+          setMarketValueUsed(String(data.marketValueUsed));
+        }
+        if (data.marketValueSealed !== null && data.marketValueSealed !== undefined) {
+          setMarketValueSealed(String(data.marketValueSealed));
+        }
+        if (data.ageRating) setAgeRating(data.ageRating);
+        if (typeof data.retired === 'boolean') setRetired(data.retired);
         if (data.imageUrl) setImageUrl(data.imageUrl);
         if (data.setUrl) setSetUrl(data.setUrl);
         setLookupMsg(`Auto-filled ${data.name || clean}`);
@@ -342,7 +369,7 @@ export const SetFormSheet: React.FC<SetFormSheetProps> = ({
               <div className="field">
                 <label htmlFor="f-theme">Theme</label>
                 <select id="f-theme" value={theme} onChange={(e) => setTheme(e.target.value)}>
-                  {THEMES.map((t) => (
+                  {themeOptions.map((t) => (
                     <option key={t} value={t}>
                       {t}
                     </option>

@@ -71,6 +71,11 @@ export interface ScanLookupResult {
     year: number;
     theme: string;
     partCount: number;
+    retailPrice?: number | null;
+    marketValueUsed?: number | null;
+    marketValueSealed?: number | null;
+    ageRating?: string;
+    retired?: boolean;
     imageUrl: string;
     setUrl: string;
   } | null;

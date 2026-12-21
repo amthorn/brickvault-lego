@@ -314,53 +314,170 @@ app.get('/api/coming-soon', async (req, res) => {
   res.json(payload);
 });
 
-async function fetchRebrickableMetadata(rawSetNum) {
-  const clean = String(rawSetNum || '').trim();
-  if (!/^[A-Za-z0-9-]{2,20}$/.test(clean)) return null;
-  const normalized = clean.includes('-') ? clean : `${clean}-1`;
+function decodeHtmlEntities(str) {
+  return String(str || '')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&#(\d+);/g, (_, dec) => String.fromCharCode(Number(dec)))
+    .replace(/\s+/g, ' ')
+    .trim();
+}
 
-  const url = `https://rebrickable.com/sets/${encodeURIComponent(normalized)}/`;
+function parseBricksetShortDate(raw) {
+  // e.g. "31 Dec 16" or "04 Sep 23"
+  const m = String(raw || '').trim().match(/^(\d{1,2})\s+([A-Za-z]{3})\s+(\d{2,4})$/);
+  if (!m) return null;
+  const months = {
+    jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5,
+    jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11,
+  };
+  const mo = months[m[2].toLowerCase()];
+  if (mo === undefined) return null;
+  let yr = Number(m[3]);
+  if (yr < 100) yr += yr >= 70 ? 1900 : 2000;
+  return new Date(Date.UTC(yr, mo, Number(m[1])));
+}
+
+async function searchBricksetSetNumber(query) {
+  const clean = String(query || '').trim();
+  if (!clean) return null;
+  const ua = 'BrickVault-Collector/1.0 (+https://brickvault-lego-240486710931.us-east1.run.app)';
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 5000);
+  const timeout = setTimeout(() => controller.abort(), 7000);
   try {
-    const resp = await fetch(url, {
+    const resp = await fetch(`https://brickset.com/sets?query=${encodeURIComponent(clean)}`, {
       signal: controller.signal,
-      headers: { 'User-Agent': 'BrickVault-Collector/1.0' },
+      headers: { 'User-Agent': ua, Accept: 'text/html' },
     });
     clearTimeout(timeout);
     if (!resp.ok) return null;
-
     const html = await resp.text();
-    const ogTitle = html.match(/<meta\s+property="og:title"\s+content="([^"]+)"/i)?.[1] || '';
-    const ogImage = html.match(/<meta\s+property="og:image"\s+content="([^"]+)"/i)?.[1] || '';
-    const ogDesc = html.match(/<meta\s+property="og:description"\s+content="([^"]+)"/i)?.[1] || '';
-
-    const name = ogTitle
-      .replace(/^LEGO\s+Set\s+[A-Za-z0-9-]+\s+/i, '')
-      .replace(/\s*\(\d{4}[^)]*\)\s*$/, '')
-      .replace(/\s*-\s*Rebrickable$/i, '')
-      .trim();
-
-    const yearMatch = ogTitle.match(/\((\d{4})\s*([^)]*)\)/);
-    const year = yearMatch ? Number(yearMatch[1]) : new Date().getFullYear();
-    const theme = yearMatch && yearMatch[2] ? yearMatch[2].trim() : 'Other';
-    const partsMatch =
-      html.match(/(\d[\d,]*)\s*parts/i) || ogDesc.match(/(\d[\d,]*)\s*parts/i);
-    const partCount = partsMatch ? Number(partsMatch[1].replace(/,/g, '')) : 0;
-
-    return {
-      setNumber: normalized,
-      name: name || normalized,
-      year,
-      theme,
-      partCount,
-      imageUrl: ogImage,
-      setUrl: url,
-    };
+    const match = html.match(/href="\/sets\/(\d{3,6}-\d+)\//i);
+    return match ? match[1] : null;
   } catch {
     clearTimeout(timeout);
     return null;
   }
+}
+
+async function fetchBricksetSetMetadata(rawSetNum) {
+  const clean = String(rawSetNum || '').trim();
+  if (!/^[A-Za-z0-9-]{2,20}$/.test(clean)) return null;
+  const normalized = clean.includes('-') ? clean : `${clean}-1`;
+
+  const ua = 'BrickVault-Collector/1.0 (+https://brickvault-lego-240486710931.us-east1.run.app)';
+  const fetchPage = async (setId) => {
+    const url = `https://brickset.com/sets/${encodeURIComponent(setId)}`;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 8000);
+    try {
+      const resp = await fetch(url, {
+        signal: controller.signal,
+        headers: { 'User-Agent': ua, Accept: 'text/html' },
+      });
+      clearTimeout(timeout);
+      if (!resp.ok) return null;
+      const html = await resp.text();
+
+      const fields = {};
+      const pairRx = /<dt[^>]*>([\s\S]*?)<\/dt>\s*<dd[^>]*>([\s\S]*?)<\/dd>/gi;
+      let m;
+      while ((m = pairRx.exec(html)) !== null) {
+        const key = decodeHtmlEntities(m[1].replace(/<[^>]+>/g, '')).toLowerCase();
+        const val = decodeHtmlEntities(m[2].replace(/<[^>]+>/g, ' '));
+        if (key && val && !(key in fields)) {
+          fields[key] = val;
+        }
+      }
+
+      if (!fields.number || !fields.name) return null;
+
+      const ogImage =
+        html.match(/<meta\s+property="og:image"\s+content="([^"]+)"/i)?.[1] || '';
+
+      const setNumber = fields.number;
+      const name = fields.name;
+      const theme = normalizeBricksetTheme(fields.theme || 'Other', name);
+      const yearMatch = String(fields['year released'] || '').match(/\b(19\d{2}|20\d{2})\b/);
+      const year = yearMatch ? Number(yearMatch[1]) : new Date().getFullYear();
+
+      const piecesMatch = String(fields.pieces || '').match(/(\d[\d,]*)/);
+      const partCount = piecesMatch ? Number(piecesMatch[1].replace(/,/g, '')) : 0;
+
+      const rrpMatch = String(fields.rrp || '').match(/\$([\d,]+(?:\.\d{1,2})?)/);
+      const retailPrice = rrpMatch ? Number(rrpMatch[1].replace(/,/g, '')) : null;
+
+      const currentVal = String(fields['current value'] || '');
+      const newValMatch = currentVal.match(/New:\s*~?\$([\d,]+(?:\.\d{1,2})?)/i);
+      const usedValMatch = currentVal.match(/Used:\s*~?\$([\d,]+(?:\.\d{1,2})?)/i);
+      const marketValueSealed = newValMatch ? Number(newValMatch[1].replace(/,/g, '')) : null;
+      const marketValueUsed = usedValMatch ? Number(usedValMatch[1].replace(/,/g, '')) : null;
+
+      const ageRating = fields['age range'] ? fields['age range'].trim() : '';
+
+      let retired = false;
+      const launchExit = String(fields['launch/exit'] || '');
+      const exitMatch = launchExit.match(/-\s*(\d{1,2}\s+[A-Za-z]{3}\s+\d{2,4})/);
+      if (exitMatch) {
+        const exitDate = parseBricksetShortDate(exitMatch[1]);
+        if (exitDate && exitDate.getTime() < Date.now()) {
+          retired = true;
+        }
+      }
+
+      return {
+        setNumber,
+        name,
+        year,
+        theme,
+        partCount,
+        retailPrice,
+        marketValueUsed,
+        marketValueSealed,
+        ageRating,
+        retired,
+        imageUrl: ogImage,
+        setUrl: `https://brickset.com/sets/${encodeURIComponent(setNumber)}`,
+      };
+    } catch {
+      clearTimeout(timeout);
+      return null;
+    }
+  };
+
+  let meta = await fetchPage(normalized);
+  if (!meta && !clean.includes('-')) {
+    const matchedId = await searchBricksetSetNumber(clean);
+    if (matchedId && matchedId !== normalized) {
+      meta = await fetchPage(matchedId);
+    }
+  }
+  if (meta) return meta;
+
+  // Fallback to local upcoming/seed catalog if Brickset is unreachable
+  const seedMatch = seedBySetNumber.get(normalized);
+  if (seedMatch) {
+    return {
+      setNumber: seedMatch.setNumber,
+      name: seedMatch.name,
+      year: Number(String(seedMatch.releaseDate || '').slice(0, 4)) || new Date().getFullYear(),
+      theme: seedMatch.theme,
+      partCount: seedMatch.partCount || 0,
+      retailPrice: seedMatch.retailPrice ?? null,
+      marketValueUsed: null,
+      marketValueSealed: seedMatch.retailPrice ?? null,
+      ageRating: seedMatch.ageRating || '',
+      retired: false,
+      imageUrl: seedMatch.imageUrl || '',
+      setUrl: seedMatch.legoUrl || `https://brickset.com/sets/${encodeURIComponent(normalized)}`,
+    };
+  }
+
+  return null;
 }
 
 function isAllowedLegoHost(hostname) {
@@ -391,7 +508,7 @@ app.get('/api/lookup-set/:setNum', async (req, res) => {
   if (!/^[A-Za-z0-9-]{2,20}$/.test(raw)) {
     return res.status(400).json({ error: 'Invalid set number format' });
   }
-  const meta = await fetchRebrickableMetadata(raw);
+  const meta = await fetchBricksetSetMetadata(raw);
   if (!meta) {
     const normalized = raw.includes('-') ? raw : `${raw}-1`;
     return res.status(404).json({ error: 'Set not found online', setNumber: normalized });
@@ -460,30 +577,33 @@ app.post('/api/resolve-scan', async (req, res) => {
     }
   }
 
-  // Case 2: Box UPC/EAN barcode (8-14 digits)
+  // Case 2: Box UPC/EAN barcode (8-14 digits) — check Brickset directly first, then upcitemdb
   if (!detectedSetNum && /^\d{8,14}$/.test(rawCode)) {
     scanType = 'barcode';
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 5000);
-    try {
-      const resp = await fetch(
-        `https://api.upcitemdb.com/prod/trial/lookup?upc=${encodeURIComponent(rawCode)}`,
-        {
-          signal: controller.signal,
-          headers: { 'User-Agent': 'BrickVault-Collector/1.0' },
+    detectedSetNum = await searchBricksetSetNumber(rawCode);
+    if (!detectedSetNum) {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 5000);
+      try {
+        const resp = await fetch(
+          `https://api.upcitemdb.com/prod/trial/lookup?upc=${encodeURIComponent(rawCode)}`,
+          {
+            signal: controller.signal,
+            headers: { 'User-Agent': 'BrickVault-Collector/1.0' },
+          }
+        );
+        clearTimeout(timeout);
+        if (resp.ok) {
+          const json = await resp.json();
+          const item = Array.isArray(json?.items) ? json.items[0] : null;
+          if (item) {
+            const combined = `${item.title || ''} ${item.model || ''} ${item.description || ''}`;
+            detectedSetNum = extractSetNumberFromText(combined);
+          }
         }
-      );
-      clearTimeout(timeout);
-      if (resp.ok) {
-        const json = await resp.json();
-        const item = Array.isArray(json?.items) ? json.items[0] : null;
-        if (item) {
-          const combined = `${item.title || ''} ${item.model || ''} ${item.description || ''}`;
-          detectedSetNum = extractSetNumberFromText(combined);
-        }
+      } catch {
+        clearTimeout(timeout);
       }
-    } catch {
-      clearTimeout(timeout);
     }
   }
 
@@ -495,7 +615,7 @@ app.post('/api/resolve-scan', async (req, res) => {
 
   let metadata = null;
   if (detectedSetNum) {
-    metadata = await fetchRebrickableMetadata(detectedSetNum);
+    metadata = await fetchBricksetSetMetadata(detectedSetNum);
   }
 
   return res.json({
