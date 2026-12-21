@@ -241,6 +241,9 @@ export const SetsView: React.FC<SetsViewProps> = ({
                       style={{ background: getThemeColor(s.theme) }}
                     />
                     <span className="set-theme-txt">{s.theme}</span>
+                    {s.quantity > 1 && (
+                      <span className="mini-badge qty-badge mono">×{s.quantity}</span>
+                    )}
                     {s.retired && <span className="mini-badge retired">Retired</span>}
                     {s.storageMedium === 'Display' && (
                       <span className="mini-badge display">Display</span>

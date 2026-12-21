@@ -110,6 +110,23 @@ export function App() {
     return ok;
   };
 
+  const handleIncrementDuplicateSet = async (
+    existing: LegoSet,
+    insidersUrl?: string | null
+  ) => {
+    const nextQty = Math.max(1, existing.quantity || 1) + 1;
+    const ok = await saveSet({ ...existing, quantity: nextQty }, existing.id);
+    if (ok) {
+      showToast(`Increased ${existing.name} quantity to ${nextQty}`);
+      if (insidersUrl) {
+        setPostSaveInsiders({ url: insidersUrl, setName: existing.name });
+      }
+      setPendingScan(null);
+      setPendingUpcoming(null);
+    }
+    return ok;
+  };
+
   const handleScanResolved = (result: ScanLookupResult) => {
     setScannerOpen(false);
     setPendingUpcoming(null);
@@ -488,6 +505,7 @@ export function App() {
       {editingSet !== undefined && (
         <SetFormSheet
           initial={editingSet}
+          existingSets={sets}
           scanResult={pendingScan}
           upcomingPrefill={pendingUpcoming}
           onOpenScanner={() => setScannerOpen(true)}
@@ -497,6 +515,7 @@ export function App() {
             setPendingUpcoming(null);
           }}
           onSave={handleSaveSet}
+          onIncrementDuplicate={handleIncrementDuplicateSet}
         />
       )}
 

@@ -1,10 +1,11 @@
-import React, { useEffect, useState } from 'react';
-import { ExternalLink, Loader2, QrCode, Search, Sparkles, X } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { AlertCircle, ExternalLink, Loader2, QrCode, Search, Sparkles, X } from 'lucide-react';
 import { LegoSet, ScanLookupResult, UpcomingLegoSet } from '../types';
 import { formatMoney, formatMoneyExact } from '../utils/stats';
 
 interface SetFormSheetProps {
   initial?: LegoSet | null;
+  existingSets?: LegoSet[];
   scanResult?: ScanLookupResult | null;
   upcomingPrefill?: UpcomingLegoSet | null;
   onOpenScanner?: () => void;
@@ -14,6 +15,14 @@ interface SetFormSheetProps {
     existingId?: string,
     insidersUrl?: string | null
   ) => Promise<boolean>;
+  onIncrementDuplicate?: (existing: LegoSet, insidersUrl?: string | null) => Promise<boolean>;
+}
+
+function normalizeSetKey(setNum: string): string {
+  return String(setNum || '')
+    .trim()
+    .toLowerCase()
+    .replace(/-\d+$/, '');
 }
 
 const THEMES = [
@@ -45,11 +54,13 @@ const STORAGES = ['Display', 'Bags', 'Container', 'Deep Storage', 'Unassigned'];
 
 export const SetFormSheet: React.FC<SetFormSheetProps> = ({
   initial,
+  existingSets = [],
   scanResult,
   upcomingPrefill,
   onOpenScanner,
   onClose,
   onSave,
+  onIncrementDuplicate,
 }) => {
   const [setNumber, setSetNumber] = useState(
     initial?.setNumber ||
@@ -76,7 +87,7 @@ export const SetFormSheet: React.FC<SetFormSheetProps> = ({
     initial?.theme || upcomingPrefill?.theme || scanResult?.metadata?.theme || 'Icons'
   );
   const themeOptions = theme && !THEMES.includes(theme) ? [theme, ...THEMES] : THEMES;
-  const [quantity, setQuantity] = useState(String(initial?.quantity || 1));
+  const [duplicateCandidate, setDuplicateCandidate] = useState<LegoSet | null>(null);
   const [actuallyPaid, setActuallyPaid] = useState(
     initial?.actuallyPaid !== null && initial?.actuallyPaid !== undefined
       ? String(initial.actuallyPaid)
@@ -249,6 +260,57 @@ export const SetFormSheet: React.FC<SetFormSheetProps> = ({
     }
   };
 
+  const matchedExisting = useMemo(() => {
+    if (initial) return null;
+    const key = normalizeSetKey(setNumber);
+    if (!key) return null;
+    return existingSets.find((s) => normalizeSetKey(s.setNumber) === key) || null;
+  }, [initial, setNumber, existingSets]);
+
+  const handleConfirmDuplicate = async () => {
+    if (!duplicateCandidate || saving) return;
+    setSaving(true);
+    const nextQty = Math.max(1, duplicateCandidate.quantity || 1) + 1;
+    const ok = onIncrementDuplicate
+      ? await onIncrementDuplicate(duplicateCandidate, insidersUrl)
+      : await onSave(
+          {
+            setNumber: duplicateCandidate.setNumber,
+            name: duplicateCandidate.name,
+            year: duplicateCandidate.year,
+            partCount: duplicateCandidate.partCount,
+            theme: duplicateCandidate.theme,
+            quantity: nextQty,
+            actuallyPaid: duplicateCandidate.actuallyPaid,
+            retailPrice: duplicateCandidate.retailPrice,
+            marketValueUsed: duplicateCandidate.marketValueUsed,
+            marketValueSealed: duplicateCandidate.marketValueSealed,
+            condition: duplicateCandidate.condition,
+            storageMedium: duplicateCandidate.storageMedium,
+            purchaseDate: duplicateCandidate.purchaseDate,
+            purchaseApproxDate: duplicateCandidate.purchaseApproxDate,
+            buildTime: duplicateCandidate.buildTime,
+            buildMinutes: duplicateCandidate.buildMinutes,
+            models: duplicateCandidate.models,
+            sections: duplicateCandidate.sections,
+            steps: duplicateCandidate.steps,
+            books: duplicateCandidate.books,
+            haveBox: duplicateCandidate.haveBox,
+            repetitiveness: duplicateCandidate.repetitiveness,
+            ageRating: duplicateCandidate.ageRating,
+            retired: duplicateCandidate.retired,
+            notes: duplicateCandidate.notes,
+            imageUrl: duplicateCandidate.imageUrl,
+            setUrl: duplicateCandidate.setUrl,
+          },
+          duplicateCandidate.id,
+          insidersUrl
+        );
+    setSaving(false);
+    setDuplicateCandidate(null);
+    if (ok) onClose();
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanNum = setNumber.trim();
@@ -256,6 +318,13 @@ export const SetFormSheet: React.FC<SetFormSheetProps> = ({
       setLookupMsg('Set number may only contain letters, numbers, and hyphens (e.g. 10318-1).');
       return;
     }
+
+    // If adding a set that already exists in the vault, ask for confirmation before incrementing quantity
+    if (!initial && matchedExisting) {
+      setDuplicateCandidate(matchedExisting);
+      return;
+    }
+
     if (!name.trim()) return;
 
     setSaving(true);
@@ -315,7 +384,7 @@ export const SetFormSheet: React.FC<SetFormSheetProps> = ({
         year: Number(year) || new Date().getFullYear(),
         partCount: Number(partCount) || 0,
         theme,
-        quantity: Math.max(1, Number(quantity) || 1),
+        quantity: initial ? Math.max(1, initial.quantity || 1) : 1,
         actuallyPaid: paid !== null && Number.isFinite(paid) ? paid : null,
         retailPrice: retail,
         marketValueUsed: Number.isFinite(used) ? used : 0,
@@ -419,6 +488,11 @@ export const SetFormSheet: React.FC<SetFormSheetProps> = ({
                   {lookupMsg}
                 </div>
               )}
+              {!initial && matchedExisting && (
+                <div style={{ fontSize: 12, color: 'var(--loss)', fontWeight: 700 }}>
+                  Already in your vault: {matchedExisting.name} (Qty {matchedExisting.quantity || 1})
+                </div>
+              )}
             </div>
 
             <div className="field">
@@ -429,7 +503,7 @@ export const SetFormSheet: React.FC<SetFormSheetProps> = ({
                 placeholder="e.g. Concorde"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                required
+                required={!matchedExisting}
                 maxLength={160}
               />
             </div>
@@ -539,27 +613,14 @@ export const SetFormSheet: React.FC<SetFormSheetProps> = ({
               )}
             </div>
 
-            <div className="form-row-2">
-              <div className="field">
-                <label htmlFor="f-date">Purchase Date</label>
-                <input
-                  id="f-date"
-                  type="date"
-                  value={purchaseDate}
-                  onChange={(e) => setPurchaseDate(e.target.value)}
-                />
-              </div>
-              <div className="field">
-                <label htmlFor="f-qty">Quantity</label>
-                <input
-                  id="f-qty"
-                  type="number"
-                  min={1}
-                  max={999}
-                  value={quantity}
-                  onChange={(e) => setQuantity(e.target.value)}
-                />
-              </div>
+            <div className="field">
+              <label htmlFor="f-date">Purchase Date</label>
+              <input
+                id="f-date"
+                type="date"
+                value={purchaseDate}
+                onChange={(e) => setPurchaseDate(e.target.value)}
+              />
             </div>
 
             <div className="form-row-2">
@@ -692,6 +753,55 @@ export const SetFormSheet: React.FC<SetFormSheetProps> = ({
           </div>
         </form>
       </div>
+
+      {duplicateCandidate && (
+        <div
+          className="confirm-dialog-backdrop"
+          onClick={(e) => {
+            e.stopPropagation();
+            if (!saving) setDuplicateCandidate(null);
+          }}
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="dup-dialog-title"
+        >
+          <div className="confirm-dialog" onClick={(e) => e.stopPropagation()}>
+            <div className="confirm-dialog-head">
+              <AlertCircle size={20} color="var(--brick-red)" style={{ flexShrink: 0 }} />
+              <h3 id="dup-dialog-title" className="confirm-dialog-title">
+                Set Already in Vault
+              </h3>
+            </div>
+            <p className="confirm-dialog-body">
+              <strong>{duplicateCandidate.name}</strong> ({duplicateCandidate.setNumber}) is already
+              in your vault with quantity{' '}
+              <strong className="mono">{Math.max(1, duplicateCandidate.quantity || 1)}</strong>. Did
+              you mean to add another copy and increase its quantity to{' '}
+              <strong className="mono">{Math.max(1, duplicateCandidate.quantity || 1) + 1}</strong>?
+            </p>
+            <div className="confirm-dialog-actions">
+              <button
+                type="button"
+                className="btn-secondary"
+                disabled={saving}
+                onClick={() => setDuplicateCandidate(null)}
+              >
+                No
+              </button>
+              <button
+                type="button"
+                className="btn-primary"
+                disabled={saving}
+                onClick={handleConfirmDuplicate}
+              >
+                {saving
+                  ? 'Updating...'
+                  : `Yes (Qty ${Math.max(1, duplicateCandidate.quantity || 1) + 1})`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
