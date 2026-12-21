@@ -76,6 +76,7 @@ textarea {
   display: flex;
   flex-direction: column;
   background: var(--bg);
+  overflow-x: clip;
 }
 
 .top-bar {
@@ -561,27 +562,35 @@ textarea {
 }
 
 /* Search & Filter Toolbar */
-.toolbar {
+.toolbar,
+.controls-stack {
   display: flex;
   flex-direction: column;
   gap: 10px;
   margin-bottom: 14px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .search-row {
   display: flex;
   gap: 8px;
   align-items: center;
+  min-width: 0;
+  max-width: 100%;
 }
 
-.search-box {
+.search-box,
+.search-input-wrap {
   flex: 1;
+  min-width: 0;
   position: relative;
   display: flex;
   align-items: center;
 }
 
-.search-box svg {
+.search-box svg,
+.search-input-wrap .search-icon {
   position: absolute;
   left: 12px;
   color: var(--ink-tertiary);
@@ -590,6 +599,7 @@ textarea {
 
 .search-input {
   width: 100%;
+  min-width: 0;
   padding: 11px 36px 11px 38px;
   border-radius: var(--radius-md);
   border: 1px solid var(--border-strong);
@@ -619,7 +629,9 @@ textarea {
 }
 
 .sort-select {
-  padding: 11px 12px;
+  flex-shrink: 0;
+  max-width: 44%;
+  padding: 11px 10px;
   border-radius: var(--radius-md);
   border: 1px solid var(--border-strong);
   background: var(--surface);
@@ -633,6 +645,7 @@ textarea {
   display: flex;
   gap: 7px;
   overflow-x: auto;
+  max-width: 100%;
   padding-bottom: 2px;
   scrollbar-width: none;
 }
@@ -663,21 +676,23 @@ textarea {
 /* Set List Cards */
 .set-grid {
   display: grid;
-  grid-template-columns: 1fr;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
+  width: 100%;
+  min-width: 0;
 }
 
 @media (min-width: 720px) {
   .set-grid {
-    grid-template-columns: repeat(2, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
 .set-row-card {
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 11px 12px;
+  gap: 10px;
+  padding: 10px 11px;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
@@ -685,7 +700,17 @@ textarea {
   cursor: pointer;
   text-align: left;
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
   transition: transform 0.14s ease, border-color 0.14s ease;
+}
+
+@media (min-width: 430px) {
+  .set-row-card {
+    gap: 12px;
+    padding: 11px 12px;
+  }
 }
 
 .set-row-card:hover {
@@ -697,17 +722,26 @@ textarea {
 }
 
 .set-thumb-wrap {
-  width: 74px;
-  height: 74px;
+  width: 60px;
+  height: 60px;
   flex-shrink: 0;
-  border-radius: 12px;
+  border-radius: 11px;
   background: #ffffff;
   border: 1px solid var(--border);
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 6px;
+  padding: 5px;
   overflow: hidden;
+}
+
+@media (min-width: 430px) {
+  .set-thumb-wrap {
+    width: 72px;
+    height: 72px;
+    border-radius: 12px;
+    padding: 6px;
+  }
 }
 
 .set-thumb {
@@ -717,14 +751,15 @@ textarea {
 }
 
 .set-row-body {
-  flex: 1;
+  flex: 1 1 0%;
   min-width: 0;
+  overflow: hidden;
 }
 
 .set-row-top {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   flex-wrap: wrap;
   margin-bottom: 2px;
 }
@@ -740,6 +775,7 @@ textarea {
   height: 7px;
   border-radius: 50%;
   display: inline-block;
+  flex-shrink: 0;
 }
 
 .set-theme-txt {
@@ -768,8 +804,8 @@ textarea {
 }
 
 .set-row-name {
-  margin: 0 0 5px;
-  font-size: 14.5px;
+  margin: 0 0 4px;
+  font-size: 14px;
   font-weight: 700;
   color: var(--ink);
   white-space: nowrap;
@@ -780,8 +816,10 @@ textarea {
 .set-row-meta {
   display: flex;
   align-items: center;
-  gap: 10px;
-  font-size: 11.5px;
+  flex-wrap: wrap;
+  row-gap: 2px;
+  column-gap: 8px;
+  font-size: 11px;
   color: var(--ink-tertiary);
 }
 
@@ -795,14 +833,15 @@ textarea {
 }
 
 .set-price-main {
-  font-size: 15.5px;
+  font-size: 15px;
   font-weight: 800;
   color: var(--ink);
 }
 
 .set-price-paid {
-  font-size: 11px;
+  font-size: 10.5px;
   color: var(--ink-tertiary);
+  white-space: nowrap;
 }
 
 .set-roi-inline {
@@ -825,13 +864,13 @@ textarea {
 /* Charts & Analytics Cards */
 .chart-grid {
   display: grid;
-  grid-template-columns: 1fr;
+  grid-template-columns: minmax(0, 1fr);
   gap: 14px;
 }
 
 @media (min-width: 820px) {
   .chart-grid {
-    grid-template-columns: repeat(2, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .chart-card.wide {
     grid-column: span 2;
@@ -1972,13 +2011,15 @@ textarea {
 
 .coming-grid {
   display: grid;
-  grid-template-columns: 1fr;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
+  width: 100%;
+  min-width: 0;
 }
 
 @media (min-width: 780px) {
   .coming-grid {
-    grid-template-columns: repeat(2, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
@@ -1992,6 +2033,9 @@ textarea {
   flex-direction: column;
   justify-content: space-between;
   gap: 11px;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
 }
 
 .coming-card-main {
