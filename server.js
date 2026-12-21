@@ -485,17 +485,149 @@ function isAllowedLegoHost(hostname) {
   return h === 'lego.com' || h.endsWith('.lego.com');
 }
 
+function normalizeExtractedSetNum(raw) {
+  const s = String(raw || '').trim();
+  const m = s.match(/^(\d{3,7})(-\d+)?$/);
+  if (!m) return null;
+  const base = m[1].replace(/^0+/, '');
+  if (!base || base.length < 3) return null;
+  return m[2] ? `${base}${m[2]}` : base;
+}
+
+function extractSetNumberFromUrl(rawUrl, depth = 0) {
+  if (depth > 2) return null;
+  try {
+    const parsed = new URL(String(rawUrl || '').trim());
+    const host = parsed.hostname.toLowerCase();
+    let pathname = parsed.pathname;
+    try {
+      pathname = decodeURIComponent(pathname);
+    } catch {
+      // keep raw pathname
+    }
+
+    // Check nested URL inside query params like https://www.lego.com/scan?id=HTTPS%3A%2F%2FLEGO.COM%2FGO%2F38%2F0010343%2F...
+    for (const key of ['id', 'url', 'redirect', 'target']) {
+      const val = parsed.searchParams.get(key);
+      if (val && /^https?:\/\//i.test(val.trim())) {
+        const nested = extractSetNumberFromUrl(val.trim(), depth + 1);
+        if (nested) return nested;
+      }
+    }
+
+    // 1. Official LEGO instruction booklet / Insiders QR format:
+    //    https://lego.com/GO/38/0010343/6555769/D9SRLR9DQRHV57SHP
+    //    https://lego.com/go/38/4002025/6544047/NW9SRWTNNMXSHW9SH
+    //    https://lego.com/GO/38/40230/0000000
+    if (isAllowedLegoHost(host)) {
+      const goMatch = pathname.match(/^\/go\/\d+\/(\d{4,7})(?:\/|$)/i);
+      if (goMatch) {
+        const num = normalizeExtractedSetNum(goMatch[1]);
+        if (num) return num;
+      }
+
+      // LEGO DBIX redirect target:
+      //    https://redirect.prod.dbix.i.lego.com/0010343/6555769/D9SRLR9DQRHV57SHP
+      if (host.includes('dbix') || host.startsWith('redirect.')) {
+        const dbixMatch = pathname.match(/^\/(\d{4,7})(?:\/|$)/);
+        if (dbixMatch) {
+          const num = normalizeExtractedSetNum(dbixMatch[1]);
+          if (num) return num;
+        }
+      }
+    }
+
+    // 2. Explicit LEGO / Brickset / Rebrickable / BrickLink URL path patterns
+    const pathPatterns = [
+      /\/product\/[a-z0-9-]+-(\d{4,7})(?:-\d+)?(?:\/|$)/i,
+      /\/building-?instructions\/(\d{4,7})(?:-\d+)?(?:\/|$)/i,
+      /\/sets\/(\d{3,7}(?:-\d+)?)(?:\/|$)/i,
+      /\/bi\/(\d{4,6})(?:-\d+)?(?:\/|$)/i,
+    ];
+    for (const rx of pathPatterns) {
+      const m = pathname.match(rx);
+      if (m && m[1]) {
+        const num = normalizeExtractedSetNum(m[1]);
+        if (num) return num;
+      }
+    }
+
+    // 3. Explicit query parameters (e.g. ?set=10343, ?productId=10343, BrickLink ?S=10343-1)
+    for (const key of ['set', 'setNumber', 'set_num', 'productId', 'product', 'item', 'S', 's']) {
+      const val = parsed.searchParams.get(key);
+      if (val) {
+        const num = normalizeExtractedSetNum(val);
+        if (num) return num;
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 function extractSetNumberFromText(text) {
   const s = String(text || '');
-  // Match common LEGO URL patterns like /product/concorde-10318, /building-instructions/10318, ?set=10318, /sets/10318-1
+  // Only match structured references or short product titles — never run on raw HTML bodies
   const patterns = [
-    /(?:product\/[a-z0-9-]+-|building-instructions\/|sets\/|set=|productId=|item=|\/bi\/)(\d{4,6})(?:-\d)?/i,
-    /\bLEGO[^0-9]{0,24}#?(\d{4,6})\b/i,
-    /\b(10\d{3}|11\d{3}|21\d{3}|31\d{3}|40\d{3}|41\d{3}|42\d{3}|43\d{3}|60\d{3}|71\d{3}|72\d{3}|75\d{3}|76\d{3}|77\d{3}|92\d{3})\b/,
+    /(?:product\/[a-z0-9-]+-|building-?instructions\/|sets\/|set=|productId=|item=|\/bi\/)(\d{4,6})(?:-\d)?(?!\d)/i,
+    /\bLEGO[^0-9]{0,24}#?(\d{4,6})(?!\d)\b/i,
+    /\b(10\d{3}|11\d{3}|21\d{3}|31\d{3}|40\d{3}|41\d{3}|42\d{3}|43\d{3}|60\d{3}|71\d{3}|72\d{3}|75\d{3}|76\d{3}|77\d{3}|92\d{3})(?!\d)\b/,
   ];
   for (const rx of patterns) {
     const m = s.match(rx);
-    if (m && m[1]) return m[1];
+    if (m && m[1]) return normalizeExtractedSetNum(m[1]);
+  }
+  return null;
+}
+
+async function resolveLegoRedirectSetNumber(initialUrl) {
+  let currentUrl = initialUrl;
+  const maxHops = 5;
+  for (let hop = 0; hop < maxHops; hop++) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 4500);
+    try {
+      const resp = await fetch(currentUrl, {
+        redirect: 'manual',
+        signal: controller.signal,
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15',
+          Accept: 'text/html,application/xhtml+xml',
+        },
+      });
+      clearTimeout(timeout);
+
+      const location = resp.headers.get('location');
+      if (resp.status >= 300 && resp.status < 400 && location) {
+        const nextUrl = new URL(location, currentUrl).toString();
+        const fromNext = extractSetNumberFromUrl(nextUrl);
+        if (fromNext) return fromNext;
+        // Only follow redirects within lego.com
+        if (!isAllowedLegoHost(new URL(nextUrl).hostname)) return null;
+        currentUrl = nextUrl;
+        continue;
+      }
+
+      if (resp.ok) {
+        const html = (await resp.text()).slice(0, 60000);
+        const canonical = html.match(/<link[^>]+rel="canonical"[^>]+href="([^"]+)"/i)?.[1] || '';
+        const ogUrl = html.match(/<meta[^>]+property="og:url"[^>]+content="([^"]+)"/i)?.[1] || '';
+        const ogTitle = html.match(/<meta[^>]+property="og:title"[^>]+content="([^"]+)"/i)?.[1] || '';
+        const title = html.match(/<title[^>]*>([^<]+)<\/title>/i)?.[1] || '';
+        return (
+          extractSetNumberFromUrl(canonical) ||
+          extractSetNumberFromUrl(ogUrl) ||
+          extractSetNumberFromText(ogTitle) ||
+          extractSetNumberFromText(title) ||
+          null
+        );
+      }
+      return null;
+    } catch {
+      clearTimeout(timeout);
+      return null;
+    }
   }
   return null;
 }
@@ -537,40 +669,16 @@ app.post('/api/resolve-scan', async (req, res) => {
       if (isAllowedLegoHost(parsed.hostname)) {
         scanType = 'lego_qr';
         insidersUrl = rawCode;
-        detectedSetNum = extractSetNumberFromText(rawCode);
+        detectedSetNum = extractSetNumberFromUrl(rawCode);
 
-        // Follow LEGO QR short-link redirect on server to uncover the product/set number
+        // Follow LEGO QR short-link redirects hop-by-hop if the URL didn't directly encode the set number
         if (!detectedSetNum) {
-          const controller = new AbortController();
-          const timeout = setTimeout(() => controller.abort(), 5500);
-          try {
-            const resp = await fetch(rawCode, {
-              redirect: 'follow',
-              signal: controller.signal,
-              headers: {
-                'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15',
-                Accept: 'text/html,application/xhtml+xml',
-              },
-            });
-            clearTimeout(timeout);
-            detectedSetNum = extractSetNumberFromText(resp.url);
-            if (!detectedSetNum && resp.ok) {
-              const html = (await resp.text()).slice(0, 60000);
-              const title = html.match(/<title[^>]*>([^<]+)<\/title>/i)?.[1] || '';
-              const ogTitle = html.match(/<meta\s+property="og:title"\s+content="([^"]+)"/i)?.[1] || '';
-              detectedSetNum =
-                extractSetNumberFromText(ogTitle) ||
-                extractSetNumberFromText(title) ||
-                extractSetNumberFromText(html);
-            }
-          } catch {
-            clearTimeout(timeout);
-          }
+          detectedSetNum = await resolveLegoRedirectSetNumber(rawCode);
         }
       } else {
-        // Non-LEGO URL (e.g. Rebrickable/Brickset QR)
+        // Non-LEGO URL (e.g. Rebrickable/Brickset/BrickLink QR)
         scanType = 'url';
-        detectedSetNum = extractSetNumberFromText(rawCode);
+        detectedSetNum = extractSetNumberFromUrl(rawCode);
       }
     } catch {
       // Malformed URL — fall through

@@ -190,6 +190,20 @@ export const SetFormSheet: React.FC<SetFormSheetProps> = ({
     if (scanResult.metadata?.imageUrl) setImageUrl(scanResult.metadata.imageUrl);
     if (scanResult.metadata?.setUrl) setSetUrl(scanResult.metadata.setUrl);
     if (scanResult.insidersUrl) setInsidersUrl(scanResult.insidersUrl);
+
+    if (scanResult.metadata) {
+      setLookupMsg(`Scanned & auto-filled ${scanResult.metadata.name} (${scanResult.metadata.setNumber})`);
+    } else if (scanResult.insidersUrl) {
+      setLookupMsg(
+        scanResult.setNumber
+          ? `Manual QR scanned (${scanResult.setNumber}). Tap Auto-Fill or complete details below — your Insiders link is saved.`
+          : 'Manual QR scanned! Enter the 5-digit set number & tap Auto-Fill — your Insiders link is saved.'
+      );
+    } else if (scanResult.setNumber) {
+      setLookupMsg(`Detected set ${scanResult.setNumber}. Tap Auto-Fill or complete details below.`);
+    } else {
+      setLookupMsg(`Scanned code (${scanResult.rawCode}). Enter the set number below to auto-fill.`);
+    }
   }, [scanResult]);
 
   const handleLookup = async () => {

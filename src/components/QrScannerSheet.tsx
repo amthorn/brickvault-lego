@@ -84,11 +84,19 @@ export const QrScannerSheet: React.FC<QrScannerSheetProps> = ({
         // fallback below
       }
 
+      const isLegoUrl = /^https?:\/\/([^/]*\.)?lego\.com/i.test(rawText);
+      const goMatch = isLegoUrl ? rawText.match(/\/go\/\d+\/(\d{4,7})(?:\/|$)/i) : null;
+      const fallbackSetNum = goMatch
+        ? goMatch[1].replace(/^0+/, '') || null
+        : /^\d{4,6}(-\d)?$/.test(rawText.trim())
+          ? rawText.trim()
+          : null;
+
       onResolved({
         rawCode: rawText,
-        scanType: /^https?:\/\/([^/]*\.)?lego\.com/i.test(rawText) ? 'lego_qr' : 'unknown',
-        insidersUrl: /^https?:\/\/([^/]*\.)?lego\.com/i.test(rawText) ? rawText : null,
-        setNumber: /^\d{4,6}(-\d)?$/.test(rawText.trim()) ? rawText.trim() : null,
+        scanType: isLegoUrl ? 'lego_qr' : 'unknown',
+        insidersUrl: isLegoUrl ? rawText : null,
+        setNumber: fallbackSetNum,
         metadata: null,
       });
     },
