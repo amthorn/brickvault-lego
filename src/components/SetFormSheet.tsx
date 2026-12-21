@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { AlertCircle, ExternalLink, Loader2, QrCode, Search, Sparkles, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { AlertCircle, ExternalLink, Image as ImageIcon, Loader2, QrCode, Search, Sparkles, X } from 'lucide-react';
 import { LegoSet, ScanLookupResult, UpcomingLegoSet } from '../types';
 import { formatMoney, formatMoneyExact } from '../utils/stats';
 
@@ -173,6 +173,29 @@ export const SetFormSheet: React.FC<SetFormSheetProps> = ({
     return `Scanned code (${scanResult.rawCode}). Enter the set number below to auto-fill.`;
   });
   const [saving, setSaving] = useState(false);
+
+  const trimmedImageUrl = imageUrl.trim();
+  const isValidImageUrl = /^https?:\/\/\S+$/i.test(trimmedImageUrl);
+  const imgRef = useRef<HTMLImageElement | null>(null);
+  const [imgPreviewStatus, setImgPreviewStatus] = useState<'idle' | 'loading' | 'loaded' | 'error'>(
+    () => (/^https?:\/\/\S+$/i.test(imageUrl.trim()) ? 'loading' : 'idle')
+  );
+
+  useEffect(() => {
+    if (!trimmedImageUrl) {
+      setImgPreviewStatus('idle');
+    } else if (!isValidImageUrl) {
+      setImgPreviewStatus('error');
+    } else if (
+      imgRef.current &&
+      imgRef.current.getAttribute('src') === trimmedImageUrl &&
+      imgRef.current.complete
+    ) {
+      setImgPreviewStatus(imgRef.current.naturalWidth > 0 ? 'loaded' : 'error');
+    } else {
+      setImgPreviewStatus('loading');
+    }
+  }, [trimmedImageUrl, isValidImageUrl]);
 
   // Sync if a new scanResult arrives while the form is open
   useEffect(() => {
@@ -714,6 +737,77 @@ export const SetFormSheet: React.FC<SetFormSheetProps> = ({
                   onChange={(e) => setImageUrl(e.target.value)}
                 />
               </div>
+            </div>
+
+            <div className="image-preview-box" aria-live="polite">
+              <div className="image-preview-head">
+                <span>Image Preview</span>
+                <div className="image-preview-actions">
+                  {trimmedImageUrl && (
+                    <span
+                      className={`image-preview-badge mono ${
+                        imgPreviewStatus === 'loaded'
+                          ? 'ok'
+                          : imgPreviewStatus === 'error'
+                            ? 'err'
+                            : ''
+                      }`}
+                    >
+                      {!isValidImageUrl
+                        ? 'Invalid URL'
+                        : imgPreviewStatus === 'loaded'
+                          ? 'Loaded'
+                          : imgPreviewStatus === 'error'
+                            ? 'Failed to load'
+                            : 'Loading...'}
+                    </span>
+                  )}
+                  {trimmedImageUrl && (
+                    <button
+                      type="button"
+                      className="image-preview-clear"
+                      onClick={() => setImageUrl('')}
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {!trimmedImageUrl ? (
+                <div className="image-preview-empty">
+                  <ImageIcon size={18} style={{ flexShrink: 0 }} />
+                  <span>Paste an image URL above or use Scan / Auto-Fill to preview the set photo.</span>
+                </div>
+              ) : !isValidImageUrl ? (
+                <div className="image-preview-empty err">
+                  <AlertCircle size={17} style={{ flexShrink: 0 }} />
+                  <span>Enter a full http:// or https:// image URL to preview.</span>
+                </div>
+              ) : imgPreviewStatus === 'error' ? (
+                <div className="image-preview-empty err">
+                  <AlertCircle size={17} style={{ flexShrink: 0 }} />
+                  <span>Could not load image from this URL. Check that it links directly to an image.</span>
+                </div>
+              ) : (
+                <div className="image-preview-stage">
+                  {imgPreviewStatus === 'loading' && (
+                    <div className="image-preview-loading">
+                      <Loader2 size={15} className="spin" />
+                      <span>Loading preview...</span>
+                    </div>
+                  )}
+                  <img
+                    ref={imgRef}
+                    key={trimmedImageUrl}
+                    src={trimmedImageUrl}
+                    alt={name ? `${name} preview` : 'LEGO set image preview'}
+                    referrerPolicy="no-referrer"
+                    onLoad={() => setImgPreviewStatus('loaded')}
+                    onError={() => setImgPreviewStatus('error')}
+                  />
+                </div>
+              )}
             </div>
 
             <div className="form-row-2">

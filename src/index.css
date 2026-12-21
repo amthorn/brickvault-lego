@@ -2313,7 +2313,107 @@ textarea {
   flex: 1;
 }
 
+/* Live Image URL Preview Box inside Add/Edit Set Form */
+.image-preview-box {
+  background: var(--surface-subtle);
+  border: 1px dashed var(--border-strong);
+  border-radius: 13px;
+  padding: 11px 13px;
+}
 
+.image-preview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ink-secondary);
+  margin-bottom: 8px;
+}
 
+.image-preview-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
 
+.image-preview-badge {
+  font-size: 10.5px;
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  color: var(--ink-secondary);
+  background: var(--surface-muted);
+}
 
+.image-preview-badge.ok {
+  color: var(--gain);
+  background: var(--gain-soft);
+}
+
+.image-preview-badge.err {
+  color: var(--brick-red);
+  background: rgba(217, 45, 32, 0.12);
+}
+
+.image-preview-clear {
+  border: none;
+  background: transparent;
+  color: var(--ink-tertiary);
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  padding: 2px 5px;
+  border-radius: 6px;
+}
+
+.image-preview-clear:hover {
+  color: var(--ink);
+  background: var(--surface-muted);
+}
+
+.image-preview-stage {
+  background: #ffffff;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  height: 168px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 10px;
+  position: relative;
+  overflow: hidden;
+}
+
+.image-preview-stage img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.image-preview-loading {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+  background: rgba(255, 255, 255, 0.85);
+}
+
+.image-preview-empty {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 12px;
+  color: var(--ink-tertiary);
+  padding: 6px 2px;
+}
+
+.image-preview-empty.err {
+  color: var(--brick-red);
+}
