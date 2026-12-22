@@ -112,6 +112,77 @@ export interface PortfolioSnapshot {
   updatedAt?: string;
 }
 
+export type WishlistPriority = 'must_have' | 'high' | 'nice_to_have';
+
+export interface WishlistItem {
+  id: string;
+  ownerId?: string;
+  setNumber: string;
+  name: string;
+  theme: string;
+  year: number;
+  partCount: number;
+  retailPrice: number;
+  priority: WishlistPriority;
+  notes: string;
+  imageUrl: string;
+  legoUrl: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface SharedSetSummary {
+  setNumber: string;
+  name: string;
+  theme: string;
+  year: number;
+  partCount: number;
+  quantity: number;
+  retired: boolean;
+  imageUrl: string;
+  setUrl: string;
+  retailPrice?: number;
+  marketValueUsed?: number;
+  marketValueSealed?: number;
+}
+
+export interface SharedWishlistSummary {
+  setNumber: string;
+  name: string;
+  theme: string;
+  year: number;
+  partCount: number;
+  retailPrice: number;
+  priority: WishlistPriority;
+  notes: string;
+  imageUrl: string;
+  legoUrl: string;
+}
+
+export interface PublicShareConfig {
+  title: string;
+  showPrices: boolean;
+  includeCollection: boolean;
+  includeWishlist: boolean;
+}
+
+export interface PublicShareDoc {
+  shareId: string;
+  ownerId: string;
+  title: string;
+  showPrices: boolean;
+  includeCollection: boolean;
+  includeWishlist: boolean;
+  totalSets: number;
+  totalPieces: number;
+  totalValueUsed: number | null;
+  totalValueSealed: number | null;
+  setsJson: string;
+  wishlistJson: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export type ValuationMode = 'used' | 'sealed';
 export type CostBasisMode = 'hybrid' | 'paid_only' | 'retail';
 export type ThemeMode = 'light' | 'dark' | 'system';

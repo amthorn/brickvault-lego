@@ -195,6 +195,61 @@ service cloud.firestore {
         && data.updatedAt is string && data.updatedAt.size() > 0 && data.updatedAt.size() <= 40;
     }
 
+    function isValidWishlistItem(data) {
+      return hasRequiredFields(data, [
+          'ownerId', 'setNumber', 'name', 'theme', 'year', 'partCount',
+          'retailPrice', 'priority', 'notes', 'imageUrl', 'legoUrl',
+          'createdAt', 'updatedAt'
+        ])
+        && hasOnlyAllowedFields(data, [
+          'ownerId', 'setNumber', 'name', 'theme', 'year', 'partCount',
+          'retailPrice', 'priority', 'notes', 'imageUrl', 'legoUrl',
+          'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() > 0 && data.ownerId.size() <= 128
+        && data.setNumber is string && data.setNumber.size() > 0 && data.setNumber.size() <= 32
+        && data.setNumber.matches('^[A-Za-z0-9-]+$')
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 160
+        && data.theme is string && data.theme.size() > 0 && data.theme.size() <= 80
+        && data.year is int && data.year >= 1950 && data.year <= 2035
+        && data.partCount is int && data.partCount >= 0 && data.partCount <= 500000
+        && data.retailPrice is number && data.retailPrice >= 0 && data.retailPrice <= 1000000
+        && data.priority in ['must_have', 'high', 'nice_to_have']
+        && data.notes is string && data.notes.size() <= 400
+        && isOptionalHttpUrl(data.imageUrl)
+        && isOptionalHttpUrl(data.legoUrl)
+        && data.createdAt is string && data.createdAt.size() > 0 && data.createdAt.size() <= 40
+        && data.updatedAt is string && data.updatedAt.size() > 0 && data.updatedAt.size() <= 40;
+    }
+
+    function isValidPublicShare(data) {
+      return hasRequiredFields(data, [
+          'ownerId', 'shareId', 'title', 'showPrices', 'includeCollection',
+          'includeWishlist', 'totalSets', 'totalPieces', 'totalValueUsed',
+          'totalValueSealed', 'setsJson', 'wishlistJson', 'createdAt', 'updatedAt'
+        ])
+        && hasOnlyAllowedFields(data, [
+          'ownerId', 'shareId', 'title', 'showPrices', 'includeCollection',
+          'includeWishlist', 'totalSets', 'totalPieces', 'totalValueUsed',
+          'totalValueSealed', 'setsJson', 'wishlistJson', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() > 0 && data.ownerId.size() <= 128
+        && data.shareId is string && data.shareId.size() >= 20 && data.shareId.size() <= 64
+        && data.shareId.matches('^[A-Za-z0-9_-]+$')
+        && data.title is string && data.title.size() > 0 && data.title.size() <= 100
+        && data.showPrices is bool
+        && data.includeCollection is bool
+        && data.includeWishlist is bool
+        && data.totalSets is int && data.totalSets >= 0 && data.totalSets <= 100000
+        && data.totalPieces is int && data.totalPieces >= 0 && data.totalPieces <= 100000000
+        && (data.totalValueUsed == null || (data.totalValueUsed is number && data.totalValueUsed >= 0 && data.totalValueUsed <= 100000000))
+        && (data.totalValueSealed == null || (data.totalValueSealed is number && data.totalValueSealed >= 0 && data.totalValueSealed <= 100000000))
+        && data.setsJson is string && data.setsJson.size() <= 200000
+        && data.wishlistJson is string && data.wishlistJson.size() <= 100000
+        && data.createdAt is string && data.createdAt.size() > 0 && data.createdAt.size() <= 40
+        && data.updatedAt is string && data.updatedAt.size() > 0 && data.updatedAt.size() <= 40;
+    }
+
     match /lego_sets/{docId} {
       allow get, list: if isDocOwner();
       allow create: if isAuthenticated()
@@ -240,6 +295,31 @@ service cloud.firestore {
       allow update: if isDocOwner()
         && areImmutableFieldsUnchanged(['ownerId', 'date', 'createdAt'])
         && isValidPortfolioSnapshot(request.resource.data);
+      allow delete: if isDocOwner();
+    }
+
+    match /wishlist_items/{docId} {
+      allow get, list: if isDocOwner();
+      allow create: if isAuthenticated()
+        && request.resource.data.ownerId == request.auth.uid
+        && docId == request.auth.uid + '_' + request.resource.data.setNumber
+        && isValidWishlistItem(request.resource.data);
+      allow update: if isDocOwner()
+        && areImmutableFieldsUnchanged(['ownerId', 'setNumber', 'createdAt'])
+        && isValidWishlistItem(request.resource.data);
+      allow delete: if isDocOwner();
+    }
+
+    match /public_shares/{shareId} {
+      allow get: if true;
+      allow list: if isDocOwner();
+      allow create: if isAuthenticated()
+        && request.resource.data.ownerId == request.auth.uid
+        && shareId == request.resource.data.shareId
+        && isValidPublicShare(request.resource.data);
+      allow update: if isDocOwner()
+        && areImmutableFieldsUnchanged(['ownerId', 'shareId', 'createdAt'])
+        && isValidPublicShare(request.resource.data);
       allow delete: if isDocOwner();
     }
 

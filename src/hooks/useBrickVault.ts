@@ -20,7 +20,18 @@ import {
   signOutUser,
 } from '../firebase';
 import seedRaw from '../data/seedCollection.json';
-import { BagLog, BagWeightEntry, LegoSet, PortfolioSnapshot } from '../types';
+import {
+  BagLog,
+  BagWeightEntry,
+  LegoSet,
+  PortfolioSnapshot,
+  PublicShareConfig,
+  PublicShareDoc,
+  SharedSetSummary,
+  SharedWishlistSummary,
+  WishlistItem,
+  WishlistPriority,
+} from '../types';
 import { computePortfolioSummary, parseBuildMinutes } from '../utils/stats';
 
 function getTodaySnapshotDate(): string {
@@ -40,6 +51,23 @@ function makeSnapshotDocId(uid: string, date: string): string {
   return `${uid}_${date}`;
 }
 
+function generateShareToken(): string {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-';
+  const bytes = new Uint8Array(24);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  let token = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    token += alphabet[bytes[i] % alphabet.length];
+  }
+  return token;
+}
+
 const OFFLINE_CACHE_KEY = 'brickvault_offline_cache_v1';
 
 interface OfflineVaultCache {
@@ -47,6 +75,7 @@ interface OfflineVaultCache {
   savedAt: string;
   sets: LegoSet[];
   snapshots: PortfolioSnapshot[];
+  wishlist?: WishlistItem[];
 }
 
 function readOfflineVaultCache(): OfflineVaultCache | null {
@@ -158,6 +187,8 @@ export function useBrickVault() {
   const [cloudBagHeaders, setCloudBagHeaders] = useState<StoredBagLogDoc[]>([]);
   const [cloudBagEntries, setCloudBagEntries] = useState<BagWeightEntry[]>([]);
   const [cloudSnapshots, setCloudSnapshots] = useState<PortfolioSnapshot[]>([]);
+  const [cloudWishlist, setCloudWishlist] = useState<WishlistItem[]>([]);
+  const [activeShare, setActiveShare] = useState<PublicShareDoc | null>(null);
   const [loadingCloud, setLoadingCloud] = useState(false);
   const [seeding, setSeeding] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -327,6 +358,8 @@ export function useBrickVault() {
     let unsubBags: (() => void) | null = null;
     let unsubEntries: (() => void) | null = null;
     let unsubSnapshots: (() => void) | null = null;
+    let unsubWishlist: (() => void) | null = null;
+    let unsubShare: (() => void) | null = null;
 
     const unsubAuth = onAuthStateChanged(auth, (currentUser) => {
       unsubSets?.();
@@ -337,6 +370,10 @@ export function useBrickVault() {
       unsubEntries = null;
       unsubSnapshots?.();
       unsubSnapshots = null;
+      unsubWishlist?.();
+      unsubWishlist = null;
+      unsubShare?.();
+      unsubShare = null;
 
       setUser(currentUser);
       setAuthReady(true);
@@ -346,6 +383,8 @@ export function useBrickVault() {
         setCloudBagHeaders([]);
         setCloudBagEntries([]);
         setCloudSnapshots([]);
+        setCloudWishlist([]);
+        setActiveShare(null);
         setLoadingCloud(false);
         return;
       }
@@ -435,6 +474,49 @@ export function useBrickVault() {
           }
         }
       );
+
+      unsubWishlist = onSnapshot(
+        query(collection(db, 'wishlist_items'), where('ownerId', '==', currentUser.uid)),
+        (snap) => {
+          const priorityRank: Record<WishlistPriority, number> = {
+            must_have: 0,
+            high: 1,
+            nice_to_have: 2,
+          };
+          const items: WishlistItem[] = snap.docs
+            .map((d) => ({
+              id: d.id,
+              ...(d.data() as Omit<WishlistItem, 'id'>),
+            }))
+            .sort((a, b) => {
+              const pa = priorityRank[a.priority] ?? 1;
+              const pb = priorityRank[b.priority] ?? 1;
+              if (pa !== pb) return pa - pb;
+              return (b.updatedAt || '').localeCompare(a.updatedAt || '');
+            });
+          setCloudWishlist(items);
+        },
+        () => {
+          // Non-fatal if rules are rolling out or offline
+        }
+      );
+
+      unsubShare = onSnapshot(
+        query(collection(db, 'public_shares'), where('ownerId', '==', currentUser.uid)),
+        (snap) => {
+          if (snap.empty) {
+            setActiveShare(null);
+            return;
+          }
+          const docs = snap.docs
+            .map((d) => d.data() as PublicShareDoc)
+            .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+          setActiveShare(docs[0] || null);
+        },
+        () => {
+          // Non-fatal if rules are rolling out or offline
+        }
+      );
     });
 
     return () => {
@@ -443,6 +525,8 @@ export function useBrickVault() {
       unsubBags?.();
       unsubEntries?.();
       unsubSnapshots?.();
+      unsubWishlist?.();
+      unsubShare?.();
     };
   }, [seedOwnerCollection]);
 
@@ -924,13 +1008,215 @@ export function useBrickVault() {
     });
   }, [baseSets, livePricesByKey]);
 
-  // Persist signed-in collection & snapshots to localStorage for instant offline store-check mode
+  const activeWishlist: WishlistItem[] = useMemo(() => {
+    if (user && cloudWishlist.length > 0) return cloudWishlist;
+    if (
+      (!isOnline || (user && loadingCloud)) &&
+      offlineCache &&
+      (!user || offlineCache.uid === user.uid) &&
+      Array.isArray(offlineCache.wishlist)
+    ) {
+      return offlineCache.wishlist;
+    }
+    return cloudWishlist;
+  }, [user, cloudWishlist, isOnline, loadingCloud, offlineCache]);
+
+  const saveWishlistItem = useCallback(
+    async (input: {
+      setNumber: string;
+      name: string;
+      theme?: string;
+      year?: number;
+      partCount?: number;
+      retailPrice?: number;
+      priority?: WishlistPriority;
+      notes?: string;
+      imageUrl?: string;
+      legoUrl?: string;
+    }) => {
+      const currentUser = await ensureSignedIn();
+      if (!currentUser) return false;
+
+      const cleanNum = cleanSetNumber(input.setNumber);
+      if (!cleanNum) return false;
+
+      const docId = makeSetDocId(currentUser.uid, cleanNum);
+      const now = new Date().toISOString();
+      const existing = cloudWishlist.find((w) => w.id === docId);
+
+      const safeUrl = (u?: string) => {
+        const s = (u || '').trim().slice(0, 500);
+        return /^https?:\/\//i.test(s) ? s : '';
+      };
+
+      const priority: WishlistPriority =
+        input.priority === 'must_have' || input.priority === 'high' || input.priority === 'nice_to_have'
+          ? input.priority
+          : 'high';
+
+      const payload = {
+        ownerId: currentUser.uid,
+        setNumber: cleanNum,
+        name: (input.name || `LEGO Set ${cleanNum}`).trim().slice(0, 160),
+        theme: (input.theme || 'Other').trim().slice(0, 80) || 'Other',
+        year: Math.max(1950, Math.min(2035, Math.round(Number(input.year) || new Date().getFullYear()))),
+        partCount: Math.max(0, Math.min(500000, Math.round(Number(input.partCount) || 0))),
+        retailPrice: Math.max(0, Math.min(1000000, Math.round((Number(input.retailPrice) || 0) * 100) / 100)),
+        priority,
+        notes: (input.notes || '').trim().slice(0, 400),
+        imageUrl: safeUrl(input.imageUrl),
+        legoUrl:
+          safeUrl(input.legoUrl) ||
+          `https://www.lego.com/en-us/product/${cleanNum.replace(/-\d+$/, '')}`,
+        createdAt: existing?.createdAt || now,
+        updatedAt: now,
+      };
+
+      try {
+        await setDoc(doc(db, 'wishlist_items', docId), payload);
+        return true;
+      } catch (err) {
+        try {
+          handleFirestoreError(err, existing ? OperationType.UPDATE : OperationType.CREATE, `wishlist_items/${docId}`);
+        } catch (formatted) {
+          setErrorMsg(formatted instanceof Error ? formatted.message : String(formatted));
+        }
+        return false;
+      }
+    },
+    [cloudWishlist, ensureSignedIn]
+  );
+
+  const deleteWishlistItem = useCallback(
+    async (item: WishlistItem) => {
+      const currentUser = await ensureSignedIn();
+      if (!currentUser) return false;
+      const docId = item.id || makeSetDocId(currentUser.uid, item.setNumber);
+      try {
+        await deleteDoc(doc(db, 'wishlist_items', docId));
+        return true;
+      } catch (err) {
+        try {
+          handleFirestoreError(err, OperationType.DELETE, `wishlist_items/${docId}`);
+        } catch (formatted) {
+          setErrorMsg(formatted instanceof Error ? formatted.message : String(formatted));
+        }
+        return false;
+      }
+    },
+    [ensureSignedIn]
+  );
+
+  const publishShareLink = useCallback(
+    async (config: PublicShareConfig): Promise<string | null> => {
+      const currentUser = await ensureSignedIn();
+      if (!currentUser) return null;
+
+      const shareId = activeShare?.shareId || generateShareToken();
+      const now = new Date().toISOString();
+      const summary = computePortfolioSummary(activeSets, 'used', 'hybrid');
+      const round2 = (n: number) => Math.max(0, Math.round((Number(n) || 0) * 100) / 100);
+
+      const sanitizedSets: SharedSetSummary[] = config.includeCollection
+        ? activeSets.map((s) => {
+            const base: SharedSetSummary = {
+              setNumber: s.setNumber,
+              name: s.name,
+              theme: s.theme,
+              year: s.year,
+              partCount: s.partCount,
+              quantity: Math.max(1, s.quantity || 1),
+              retired: Boolean(s.retired),
+              imageUrl: s.imageUrl || '',
+              setUrl: s.setUrl || '',
+            };
+            if (config.showPrices) {
+              base.retailPrice = round2(s.retailPrice);
+              base.marketValueUsed = round2(s.marketValueUsed);
+              base.marketValueSealed = round2(s.marketValueSealed);
+            }
+            return base;
+          })
+        : [];
+
+      const sanitizedWishlist: SharedWishlistSummary[] = config.includeWishlist
+        ? activeWishlist.map((w) => ({
+            setNumber: w.setNumber,
+            name: w.name,
+            theme: w.theme,
+            year: w.year,
+            partCount: w.partCount,
+            retailPrice: round2(w.retailPrice),
+            priority: w.priority,
+            notes: w.notes || '',
+            imageUrl: w.imageUrl || '',
+            legoUrl: w.legoUrl || '',
+          }))
+        : [];
+
+      const setsJson = JSON.stringify(sanitizedSets);
+      const wishlistJson = JSON.stringify(sanitizedWishlist);
+
+      if (setsJson.length > 200000 || wishlistJson.length > 100000) {
+        setErrorMsg('Collection snapshot exceeds maximum share size.');
+        return null;
+      }
+
+      const payload: PublicShareDoc = {
+        ownerId: currentUser.uid,
+        shareId,
+        title: (config.title || 'My LEGO Collection').trim().slice(0, 100) || 'My LEGO Collection',
+        showPrices: Boolean(config.showPrices),
+        includeCollection: Boolean(config.includeCollection),
+        includeWishlist: Boolean(config.includeWishlist),
+        totalSets: Math.max(0, Math.round(summary.totalSets)),
+        totalPieces: Math.max(0, Math.round(summary.totalPieces)),
+        totalValueUsed: config.showPrices ? round2(summary.totalValueUsed) : null,
+        totalValueSealed: config.showPrices ? round2(summary.totalValueSealed) : null,
+        setsJson,
+        wishlistJson,
+        createdAt: activeShare?.createdAt || now,
+        updatedAt: now,
+      };
+
+      try {
+        await setDoc(doc(db, 'public_shares', shareId), payload);
+        return shareId;
+      } catch (err) {
+        try {
+          handleFirestoreError(err, activeShare ? OperationType.UPDATE : OperationType.CREATE, `public_shares/${shareId}`);
+        } catch (formatted) {
+          setErrorMsg(formatted instanceof Error ? formatted.message : String(formatted));
+        }
+        return null;
+      }
+    },
+    [activeShare, activeSets, activeWishlist, ensureSignedIn]
+  );
+
+  const revokeShareLink = useCallback(async (): Promise<boolean> => {
+    const currentUser = await ensureSignedIn();
+    if (!currentUser || !activeShare?.shareId) return false;
+    try {
+      await deleteDoc(doc(db, 'public_shares', activeShare.shareId));
+      return true;
+    } catch (err) {
+      try {
+        handleFirestoreError(err, OperationType.DELETE, `public_shares/${activeShare.shareId}`);
+      } catch (formatted) {
+        setErrorMsg(formatted instanceof Error ? formatted.message : String(formatted));
+      }
+      return false;
+    }
+  }, [activeShare, ensureSignedIn]);
+
+  // Persist signed-in collection, snapshots & wishlist to localStorage for instant offline store-check mode
   const lastOfflineMirrorSigRef = useRef<string | null>(null);
   useEffect(() => {
     if (!user || loadingCloud || seeding || cloudSets.length === 0) return;
     if (activeSets.length === 0) return;
 
-    const sig = `${user.uid}_${activeSets.length}_${cloudSnapshots.length}_${livePricesUpdatedAt || ''}_${activeSets
+    const sig = `${user.uid}_${activeSets.length}_${cloudSnapshots.length}_${cloudWishlist.length}_${livePricesUpdatedAt || ''}_${activeSets
       .map((s) => `${s.setNumber}:${s.quantity}:${s.updatedAt || ''}:${s.marketValueUsed}`)
       .join('|')}`;
     if (lastOfflineMirrorSigRef.current === sig) return;
@@ -941,10 +1227,11 @@ export function useBrickVault() {
       savedAt: new Date().toISOString(),
       sets: activeSets,
       snapshots: cloudSnapshots,
+      wishlist: cloudWishlist,
     };
     writeOfflineVaultCache(payload);
     setOfflineCache(payload);
-  }, [user, loadingCloud, seeding, cloudSets.length, activeSets, cloudSnapshots, livePricesUpdatedAt]);
+  }, [user, loadingCloud, seeding, cloudSets.length, activeSets, cloudSnapshots, cloudWishlist, livePricesUpdatedAt]);
 
   // Keep today's snapshot synced whenever signed-in collection & live prices settle
   useEffect(() => {
@@ -1079,6 +1366,8 @@ export function useBrickVault() {
     sets: activeSets,
     bagLogs: activeBags,
     snapshots: activeSnapshots,
+    wishlist: activeWishlist,
+    activeShare,
     ensureSignedIn,
     handleSignOut,
     saveSet,
@@ -1086,6 +1375,10 @@ export function useBrickVault() {
     createBagLog,
     addBagEntry,
     deleteBagEntry,
+    saveWishlistItem,
+    deleteWishlistItem,
+    publishShareLink,
+    revokeShareLink,
     reimportSpreadsheet,
     precacheImagesForOffline,
     clearError: () => setErrorMsg(null),

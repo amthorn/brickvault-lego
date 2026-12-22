@@ -24,6 +24,7 @@ import {
   TabId,
   UpcomingLegoSet,
   ValuationMode,
+  WishlistItem,
 } from './types';
 import { VaultView } from './components/VaultView';
 import { SetsView } from './components/SetsView';
@@ -35,8 +36,50 @@ import { SetDetailSheet } from './components/SetDetailSheet';
 import { SetFormSheet } from './components/SetFormSheet';
 import { QrScannerSheet } from './components/QrScannerSheet';
 import { ChrisCameo } from './components/ChrisCameo';
+import { SharedShowcaseView } from './components/SharedShowcaseView';
+
+function getInitialShareToken(): string | null {
+  if (typeof window === 'undefined') return null;
+  const token = new URLSearchParams(window.location.search).get('share');
+  if (!token) return null;
+  const clean = token.trim();
+  return /^[A-Za-z0-9_-]{20,64}$/.test(clean) ? clean : null;
+}
 
 export function App() {
+  const { themeMode, setThemeMode, isDark } = useTheme();
+  const [shareToken] = useState<string | null>(() => getInitialShareToken());
+
+  if (shareToken) {
+    return (
+      <SharedShowcaseView
+        shareId={shareToken}
+        isDark={isDark}
+        onToggleDark={() => setThemeMode(isDark ? 'light' : 'dark')}
+      />
+    );
+  }
+
+  return (
+    <AuthenticatedBrickVault
+      themeMode={themeMode}
+      setThemeMode={setThemeMode}
+      isDark={isDark}
+    />
+  );
+}
+
+interface AuthenticatedBrickVaultProps {
+  themeMode: ReturnType<typeof useTheme>['themeMode'];
+  setThemeMode: ReturnType<typeof useTheme>['setThemeMode'];
+  isDark: boolean;
+}
+
+function AuthenticatedBrickVault({
+  themeMode,
+  setThemeMode,
+  isDark,
+}: AuthenticatedBrickVaultProps) {
   const {
     user,
     isPreview,
@@ -50,6 +93,8 @@ export function App() {
     sets,
     bagLogs,
     snapshots,
+    wishlist,
+    activeShare,
     ensureSignedIn,
     handleSignOut,
     saveSet,
@@ -57,12 +102,14 @@ export function App() {
     createBagLog,
     addBagEntry,
     deleteBagEntry,
+    saveWishlistItem,
+    deleteWishlistItem,
+    publishShareLink,
+    revokeShareLink,
     reimportSpreadsheet,
     precacheImagesForOffline,
     clearError,
   } = useBrickVault();
-
-  const { themeMode, setThemeMode, isDark } = useTheme();
 
   const [activeTab, setActiveTab] = useState<TabId>('vault');
   const [valMode, setValMode] = useState<ValuationMode>('used');
@@ -73,6 +120,7 @@ export function App() {
   const [scannerOpen, setScannerOpen] = useState(false);
   const [pendingScan, setPendingScan] = useState<ScanLookupResult | null>(null);
   const [pendingUpcoming, setPendingUpcoming] = useState<UpcomingLegoSet | null>(null);
+  const [pendingWishlistRemove, setPendingWishlistRemove] = useState<WishlistItem | null>(null);
   const [postSaveInsiders, setPostSaveInsiders] = useState<{
     url: string;
     setName: string;
@@ -108,6 +156,10 @@ export function App() {
     const ok = await saveSet(data, existingId);
     if (ok) {
       showToast(existingId ? `Updated ${data.name}` : `Added ${data.name}`);
+      if (pendingWishlistRemove) {
+        void deleteWishlistItem(pendingWishlistRemove);
+        setPendingWishlistRemove(null);
+      }
       if (insidersUrl) {
         setPostSaveInsiders({ url: insidersUrl, setName: data.name });
       }
@@ -137,6 +189,7 @@ export function App() {
   const handleScanResolved = (result: ScanLookupResult) => {
     setScannerOpen(false);
     setPendingUpcoming(null);
+    setPendingWishlistRemove(null);
 
     const normalizeSetKey = (setNum: string) =>
       String(setNum || '')
@@ -164,8 +217,42 @@ export function App() {
 
   const handleAddUpcomingToVault = (upcoming: UpcomingLegoSet) => {
     setPendingScan(null);
+    setPendingWishlistRemove(null);
     setPendingUpcoming(upcoming);
     setEditingSet(null);
+  };
+
+  const handleMoveWishlistToVault = (upcoming: UpcomingLegoSet, item: WishlistItem) => {
+    setPendingScan(null);
+    setPendingWishlistRemove(item);
+    setPendingUpcoming(upcoming);
+    setEditingSet(null);
+  };
+
+  const handleToggleUpcomingWishlist = async (upcoming: UpcomingLegoSet) => {
+    const base = upcoming.setNumber.trim().toLowerCase().replace(/-\d+$/, '');
+    const existing = wishlist.find(
+      (w) => w.setNumber.trim().toLowerCase().replace(/-\d+$/, '') === base
+    );
+    if (existing) {
+      const ok = await deleteWishlistItem(existing);
+      if (ok) showToast(`Removed ${upcoming.name} from Gift Wishlist`);
+      return;
+    }
+    const releaseYear = Number(upcoming.releaseDate.slice(0, 4)) || new Date().getFullYear();
+    const ok = await saveWishlistItem({
+      setNumber: upcoming.setNumber.replace(/-\d+$/, ''),
+      name: upcoming.name,
+      theme: upcoming.theme,
+      year: releaseYear,
+      partCount: upcoming.partCount,
+      retailPrice: upcoming.retailPrice,
+      priority: 'high',
+      notes: upcoming.notes || '',
+      imageUrl: upcoming.imageUrl,
+      legoUrl: upcoming.legoUrl,
+    });
+    if (ok) showToast(`Added ${upcoming.name} to Gift Wishlist`);
   };
 
   const handleQuickStorage = async (item: LegoSet, nextStorage: string) => {
@@ -354,10 +441,15 @@ export function App() {
         {activeTab === 'sets' && (
           <SetsView
             sets={sets}
+            wishlist={wishlist}
             valMode={valMode}
             costMode={costMode}
             initialFilter={setsInitialFilter}
             onSelectSet={setSelectedSet}
+            onSaveWishlistItem={saveWishlistItem}
+            onDeleteWishlistItem={deleteWishlistItem}
+            onMoveWishlistToVault={handleMoveWishlistToVault}
+            onToast={showToast}
           />
         )}
 
@@ -376,7 +468,9 @@ export function App() {
         {activeTab === 'coming_soon' && (
           <ComingSoonView
             ownedSets={sets}
+            wishlist={wishlist}
             onAddToVault={handleAddUpcomingToVault}
+            onToggleWishlist={handleToggleUpcomingWishlist}
           />
         )}
 
@@ -405,7 +499,9 @@ export function App() {
           <SettingsView
             user={user}
             sets={sets}
+            wishlistCount={wishlist.length}
             bagLogCount={bagLogs.length}
+            activeShare={activeShare}
             valMode={valMode}
             setValMode={setValMode}
             costMode={costMode}
@@ -423,6 +519,8 @@ export function App() {
             }}
             onOpenRepack={() => setActiveTab('repack')}
             onPrecacheImages={precacheImagesForOffline}
+            onPublishShare={publishShareLink}
+            onRevokeShare={revokeShareLink}
             onSignIn={handleSignInClick}
             onSignOut={async () => {
               await handleSignOut();
