@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { useBrickVault } from './hooks/useBrickVault';
 import { useTheme } from './hooks/useTheme';
+import { useMinifigVault } from './hooks/useMinifigVault';
 import { getStandaloneUrl, isEmbeddedIframe } from './firebase';
 import {
   CostBasisMode,
@@ -110,6 +111,15 @@ function AuthenticatedBrickVault({
     precacheImagesForOffline,
     clearError,
   } = useBrickVault();
+
+  const {
+    minifigs,
+    summary: minifigSummary,
+    loading: minifigsLoading,
+    complete: minifigsComplete,
+    getMinifigsForSet,
+    refreshMinifigs,
+  } = useMinifigVault(sets, isOnline);
 
   const [activeTab, setActiveTab] = useState<TabId>('vault');
   const [valMode, setValMode] = useState<ValuationMode>('used');
@@ -442,10 +452,16 @@ function AuthenticatedBrickVault({
           <SetsView
             sets={sets}
             wishlist={wishlist}
+            minifigs={minifigs}
+            minifigSummary={minifigSummary}
+            minifigsLoading={minifigsLoading}
+            minifigsComplete={minifigsComplete}
+            isOnline={isOnline}
             valMode={valMode}
             costMode={costMode}
             initialFilter={setsInitialFilter}
             onSelectSet={setSelectedSet}
+            onRefreshMinifigs={refreshMinifigs}
             onSaveWishlistItem={saveWishlistItem}
             onDeleteWishlistItem={deleteWishlistItem}
             onMoveWishlistToVault={handleMoveWishlistToVault}
@@ -590,6 +606,7 @@ function AuthenticatedBrickVault({
       {liveSelectedSet && editingSet === undefined && (
         <SetDetailSheet
           setItem={liveSelectedSet}
+          minifigs={getMinifigsForSet(liveSelectedSet.setNumber)}
           valMode={valMode}
           costMode={costMode}
           livePricesLoading={livePricesLoading}

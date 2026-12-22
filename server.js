@@ -749,6 +749,12 @@ async function fetchYearPriceMapWithRetry(year) {
         const imageUrl = imageFilename
           ? `https://images.brickset.com/sets/images/${encodeURIComponent(imageFilename)}.jpg`
           : '';
+        const minifigCount = Number.parseInt(row.Minifigs, 10) || 0;
+        const rawMinifigNumbers = String(row.MinifigNumbers || '')
+          .split(',')
+          .map((id) => id.trim().toLowerCase())
+          .filter((id) => /^[a-z0-9_-]{2,24}$/.test(id));
+        const minifigNumbers = Array.from(new Set(rawMinifigNumbers));
 
         const entry = {
           setNumber: fullNum,
@@ -757,6 +763,8 @@ async function fetchYearPriceMapWithRetry(year) {
           marketValueSealed,
           retired,
           imageUrl,
+          minifigCount,
+          minifigNumbers,
         };
 
         bySetNumber.set(fullNum.toUpperCase(), entry);
@@ -975,6 +983,275 @@ app.post('/api/live-prices', async (req, res) => {
     matched: Object.keys(prices).length,
     pendingYears,
     prices,
+  });
+});
+
+// ============================================================================
+// Minifigure Vault & Value Tracker (Brickset Global Minifig CSV + Year Sets)
+// ============================================================================
+const MINIFIG_CATALOG_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
+let minifigCatalogCache = null; // { fetchedAt: number, byId: Map<string, object> }
+let minifigCatalogInFlight = null;
+
+async function getMinifigCatalog() {
+  if (minifigCatalogCache && Date.now() - minifigCatalogCache.fetchedAt < MINIFIG_CATALOG_TTL_MS) {
+    return minifigCatalogCache.byId;
+  }
+  if (minifigCatalogInFlight) return minifigCatalogInFlight;
+
+  minifigCatalogInFlight = (async () => {
+    const ua = 'BrickVault-Collector/1.0 (+https://brickvault-lego-240486710931.us-east1.run.app)';
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 18000);
+    try {
+      const pageResp = await fetch('https://brickset.com/minifigs/year-2023', {
+        signal: controller.signal,
+        headers: { 'User-Agent': ua, Accept: 'text/html' },
+      });
+      if (!pageResp.ok) throw new Error(`Brickset minifig page HTTP ${pageResp.status}`);
+      await pageResp.text();
+
+      const setCookies =
+        typeof pageResp.headers.getSetCookie === 'function'
+          ? pageResp.headers.getSetCookie()
+          : [pageResp.headers.get('set-cookie')].filter(Boolean);
+      const cookieHeader = setCookies
+        .map((c) => String(c).split(';')[0].trim())
+        .filter(Boolean)
+        .join('; ');
+
+      const csvResp = await fetch('https://brickset.com/exportscripts/minifigs/list', {
+        signal: controller.signal,
+        headers: {
+          'User-Agent': ua,
+          Accept: 'text/csv,*/*',
+          ...(cookieHeader ? { Cookie: cookieHeader } : {}),
+        },
+      });
+      if (!csvResp.ok) throw new Error(`Brickset minifig CSV HTTP ${csvResp.status}`);
+      const csvText = await csvResp.text();
+      clearTimeout(timeout);
+
+      const cleaned = String(csvText || '').replace(/^\uFEFF/, '');
+      const lines = cleaned.split(/\r?\n/);
+      if (lines.length < 2) throw new Error('Empty minifig CSV');
+
+      const headers = parseCsvLine(lines[0]);
+      const idxId = headers.indexOf('MinifigNumber');
+      const idxName = headers.indexOf('MinifigName');
+      const idxCat = headers.indexOf('MinifigCategory');
+      const idxSetCount = headers.indexOf('SetCount');
+      const idxYear = headers.indexOf('YearFrom');
+      const idxChar = headers.indexOf('CharacterName');
+      const idxNew = headers.indexOf('PriceNew');
+      const idxUsed = headers.indexOf('PriceUsed');
+
+      const byId = new Map();
+      for (let i = 1; i < lines.length; i++) {
+        const line = lines[i];
+        if (!line || line.length < 5) continue;
+        const vals = parseCsvLine(line);
+        const rawId = String(vals[idxId] || '').trim().toLowerCase();
+        if (!rawId) continue;
+
+        const name = String(vals[idxName] || rawId).trim();
+        const category = String(vals[idxCat] || '').trim();
+        const rawTheme = category.split('/')[0]?.trim() || 'Other';
+        const theme = normalizeBricksetTheme(rawTheme, name);
+        const setCount = Number.parseInt(vals[idxSetCount], 10) || 1;
+        const yearParsed = Number.parseInt(vals[idxYear], 10);
+        const year = Number.isInteger(yearParsed) && yearParsed >= 1950 && yearParsed <= 2035 ? yearParsed : null;
+        const characterName = String(vals[idxChar] || '').trim();
+        const priceNew = parsePositivePrice(vals[idxNew]);
+        const priceUsed = parsePositivePrice(vals[idxUsed]);
+
+        byId.set(rawId, {
+          id: rawId,
+          name,
+          characterName,
+          theme,
+          category,
+          year,
+          setCount,
+          priceNew,
+          priceUsed,
+          imageUrl: `https://img.bricklink.com/ItemImage/MN/0/${encodeURIComponent(rawId)}.png`,
+          brickLinkUrl: `https://www.bricklink.com/v2/catalog/catalogitem.page?M=${encodeURIComponent(rawId)}`,
+          bricksetUrl: `https://brickset.com/minifigs/${encodeURIComponent(rawId)}`,
+        });
+      }
+
+      minifigCatalogCache = { fetchedAt: Date.now(), byId };
+      return byId;
+    } catch (err) {
+      clearTimeout(timeout);
+      console.error('Minifig catalog fetch failed:', err?.message || err);
+      return minifigCatalogCache?.byId || new Map();
+    } finally {
+      minifigCatalogInFlight = null;
+    }
+  })();
+
+  return minifigCatalogInFlight;
+}
+
+/**
+ * Resolve all minifigures across a user's owned LEGO sets with live values and rarity.
+ */
+app.post('/api/minifigs', async (req, res) => {
+  const rawList = Array.isArray(req.body?.sets) ? req.body.sets : [];
+  if (rawList.length === 0) {
+    return res.json({
+      fetchedAt: new Date().toISOString(),
+      complete: true,
+      pendingYears: 0,
+      totalOwnedMinifigs: 0,
+      uniqueMinifigs: 0,
+      exclusiveMinifigs: 0,
+      totalValueUsed: 0,
+      totalValueNew: 0,
+      minifigs: [],
+      setMinifigs: {},
+    });
+  }
+
+  const requested = [];
+  const seenKeys = new Set();
+  const yearCounts = new Map();
+
+  for (const item of rawList.slice(0, 500)) {
+    const rawNum = String(item?.setNumber || '').trim();
+    if (!/^[A-Za-z0-9-]{2,20}$/.test(rawNum)) continue;
+    const normKey = rawNum.toUpperCase();
+    if (seenKeys.has(normKey)) continue;
+    seenKeys.add(normKey);
+
+    const yr = Number(item?.year);
+    const validYear = Number.isInteger(yr) && yr >= 1950 && yr <= 2035 ? yr : null;
+    if (validYear) {
+      yearCounts.set(validYear, (yearCounts.get(validYear) || 0) + 1);
+    }
+
+    requested.push({
+      rawNum,
+      normKey,
+      name: String(item?.name || rawNum).trim().slice(0, 160),
+      theme: String(item?.theme || 'Other').trim().slice(0, 80),
+      year: validYear,
+      quantity: Math.max(1, Math.min(99, Math.round(Number(item?.quantity) || 1))),
+    });
+  }
+
+  const prioritizedYears = Array.from(yearCounts.entries())
+    .sort((a, b) => b[1] - a[1] || b[0] - a[0])
+    .map(([y]) => y);
+
+  const uncachedYears = prioritizedYears.filter((y) => !isYearFresh(y));
+  const catalogPromise = getMinifigCatalog();
+  if (uncachedYears.length > 0) {
+    enqueueYearsForLivePrices(uncachedYears);
+    await Promise.all([catalogPromise, waitForYearProgress(uncachedYears, 4500)]);
+  }
+  const catalog = await catalogPromise;
+
+  const aggregated = new Map();
+  const setMinifigs = {};
+
+  for (const item of requested) {
+    const withVariant = item.normKey.includes('-') ? item.normKey : `${item.normKey}-1`;
+    let entry = null;
+
+    if (item.year && yearPriceCache.has(item.year)) {
+      const ym = yearPriceCache.get(item.year).bySetNumber;
+      entry = ym.get(item.normKey) || ym.get(withVariant) || null;
+    }
+    if (!entry) {
+      for (const cached of yearPriceCache.values()) {
+        const hit = cached.bySetNumber.get(item.normKey) || cached.bySetNumber.get(withVariant);
+        if (hit) {
+          entry = hit;
+          break;
+        }
+      }
+    }
+
+    const ids = Array.isArray(entry?.minifigNumbers) ? entry.minifigNumbers : [];
+    if (ids.length === 0) continue;
+
+    setMinifigs[item.normKey] = ids;
+
+    for (const mfId of ids) {
+      let existing = aggregated.get(mfId);
+      if (!existing) {
+        const meta = catalog.get(mfId);
+        existing = {
+          id: mfId,
+          name: meta?.name || mfId.toUpperCase(),
+          characterName: meta?.characterName || '',
+          theme: meta?.theme || item.theme || 'Other',
+          category: meta?.category || item.theme || 'Other',
+          year: meta?.year ?? item.year ?? null,
+          setCount: meta?.setCount ?? 1,
+          exclusive: (meta?.setCount ?? 1) === 1,
+          ownedQty: 0,
+          priceUsed: meta?.priceUsed ?? null,
+          priceNew: meta?.priceNew ?? null,
+          imageUrl:
+            meta?.imageUrl ||
+            `https://img.bricklink.com/ItemImage/MN/0/${encodeURIComponent(mfId)}.png`,
+          brickLinkUrl:
+            meta?.brickLinkUrl ||
+            `https://www.bricklink.com/v2/catalog/catalogitem.page?M=${encodeURIComponent(mfId)}`,
+          bricksetUrl:
+            meta?.bricksetUrl || `https://brickset.com/minifigs/${encodeURIComponent(mfId)}`,
+          sets: [],
+        };
+        aggregated.set(mfId, existing);
+      }
+
+      existing.ownedQty += item.quantity;
+      existing.sets.push({
+        setNumber: item.rawNum,
+        name: item.name,
+        quantity: item.quantity,
+      });
+    }
+  }
+
+  const minifigs = Array.from(aggregated.values()).sort((a, b) => {
+    const va = (a.priceUsed ?? a.priceNew ?? 0) * a.ownedQty;
+    const vb = (b.priceUsed ?? b.priceNew ?? 0) * b.ownedQty;
+    if (vb !== va) return vb - va;
+    return a.name.localeCompare(b.name);
+  });
+
+  const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+  let totalOwnedMinifigs = 0;
+  let exclusiveMinifigs = 0;
+  let totalValueUsed = 0;
+  let totalValueNew = 0;
+
+  for (const mf of minifigs) {
+    totalOwnedMinifigs += mf.ownedQty;
+    if (mf.exclusive) exclusiveMinifigs += 1;
+    totalValueUsed += (mf.priceUsed ?? mf.priceNew ?? 0) * mf.ownedQty;
+    totalValueNew += (mf.priceNew ?? mf.priceUsed ?? 0) * mf.ownedQty;
+  }
+
+  const pendingYears = prioritizedYears.filter((y) => !isYearFresh(y) && yearQueuedSet.has(y)).length;
+
+  res.setHeader('Cache-Control', 'no-cache');
+  return res.json({
+    fetchedAt: new Date().toISOString(),
+    complete: pendingYears === 0,
+    pendingYears,
+    totalOwnedMinifigs,
+    uniqueMinifigs: minifigs.length,
+    exclusiveMinifigs,
+    totalValueUsed: round2(totalValueUsed),
+    totalValueNew: round2(totalValueNew),
+    minifigs,
+    setMinifigs,
   });
 });
 

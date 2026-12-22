@@ -183,6 +183,38 @@ export interface PublicShareDoc {
   updatedAt: string;
 }
 
+export interface MinifigSetRef {
+  setNumber: string;
+  name: string;
+  quantity: number;
+}
+
+export interface OwnedMinifig {
+  id: string;
+  name: string;
+  characterName: string;
+  theme: string;
+  category: string;
+  year: number | null;
+  setCount: number;
+  exclusive: boolean;
+  ownedQty: number;
+  priceUsed: number | null;
+  priceNew: number | null;
+  imageUrl: string;
+  brickLinkUrl: string;
+  bricksetUrl: string;
+  sets: MinifigSetRef[];
+}
+
+export interface MinifigVaultSummary {
+  totalOwnedMinifigs: number;
+  uniqueMinifigs: number;
+  exclusiveMinifigs: number;
+  totalValueUsed: number;
+  totalValueNew: number;
+}
+
 export type ValuationMode = 'used' | 'sealed';
 export type CostBasisMode = 'hybrid' | 'paid_only' | 'retail';
 export type ThemeMode = 'light' | 'dark' | 'system';
