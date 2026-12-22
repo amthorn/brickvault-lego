@@ -1,8 +1,10 @@
 import React, { useMemo, useState } from 'react';
-import { Heart, Package, Search, X } from 'lucide-react';
+import { Heart, Package, Search, UserRound, X } from 'lucide-react';
 import {
   CostBasisMode,
   LegoSet,
+  MinifigVaultSummary,
+  OwnedMinifig,
   SortKey,
   UpcomingLegoSet,
   ValuationMode,
@@ -19,14 +21,21 @@ import {
   getThemeColor,
 } from '../utils/stats';
 import { WishlistSection } from './WishlistSection';
+import { MinifigsView } from './MinifigsView';
 
 interface SetsViewProps {
   sets: LegoSet[];
   wishlist: WishlistItem[];
+  minifigs: OwnedMinifig[];
+  minifigSummary: MinifigVaultSummary;
+  minifigsLoading: boolean;
+  minifigsComplete: boolean;
+  isOnline: boolean;
   valMode: ValuationMode;
   costMode: CostBasisMode;
   initialFilter?: string;
   onSelectSet: (s: LegoSet) => void;
+  onRefreshMinifigs: () => void;
   onSaveWishlistItem: (input: {
     setNumber: string;
     name: string;
@@ -59,16 +68,22 @@ const QUICK_FILTERS = [
 export const SetsView: React.FC<SetsViewProps> = ({
   sets,
   wishlist,
+  minifigs,
+  minifigSummary,
+  minifigsLoading,
+  minifigsComplete,
+  isOnline,
   valMode,
   costMode,
   initialFilter,
   onSelectSet,
+  onRefreshMinifigs,
   onSaveWishlistItem,
   onDeleteWishlistItem,
   onMoveWishlistToVault,
   onToast,
 }) => {
-  const [subView, setSubView] = useState<'owned' | 'wishlist'>('owned');
+  const [subView, setSubView] = useState<'owned' | 'minifigs' | 'wishlist'>('owned');
   const [queryText, setQueryText] = useState('');
   const [filter, setFilter] = useState<string>(initialFilter || 'all');
   const [themeFilter, setThemeFilter] = useState<string>('all');
@@ -81,6 +96,11 @@ export const SetsView: React.FC<SetsViewProps> = ({
     }
     return Object.entries(counts).sort((a, b) => b[1] - a[1]);
   }, [sets]);
+
+  const portfolioTotalValue = useMemo(
+    () => sets.reduce((acc, s) => acc + getSetValue(s, valMode), 0),
+    [sets, valMode]
+  );
 
   const filtered = useMemo(() => {
     const q = queryText.trim().toLowerCase();
@@ -142,7 +162,7 @@ export const SetsView: React.FC<SetsViewProps> = ({
 
   return (
     <div>
-      <div className="subtab-bar" role="tablist" aria-label="Sets or Gift Wishlist">
+      <div className="subtab-bar" role="tablist" aria-label="Sets, Minifigs, or Wishlist">
         <button
           type="button"
           role="tab"
@@ -150,7 +170,16 @@ export const SetsView: React.FC<SetsViewProps> = ({
           className={`subtab-btn ${subView === 'owned' ? 'active' : ''}`}
           onClick={() => setSubView('owned')}
         >
-          <Package size={14} /> Owned ({sets.length})
+          <Package size={14} /> Sets ({sets.length})
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={subView === 'minifigs'}
+          className={`subtab-btn ${subView === 'minifigs' ? 'active' : ''}`}
+          onClick={() => setSubView('minifigs')}
+        >
+          <UserRound size={14} /> Minifigs ({minifigSummary.totalOwnedMinifigs})
         </button>
         <button
           type="button"
@@ -163,7 +192,20 @@ export const SetsView: React.FC<SetsViewProps> = ({
         </button>
       </div>
 
-      {subView === 'wishlist' ? (
+      {subView === 'minifigs' ? (
+        <MinifigsView
+          minifigs={minifigs}
+          summary={minifigSummary}
+          sets={sets}
+          portfolioTotalValue={portfolioTotalValue}
+          valMode={valMode}
+          loading={minifigsLoading}
+          complete={minifigsComplete}
+          isOnline={isOnline}
+          onSelectSet={onSelectSet}
+          onRefresh={onRefreshMinifigs}
+        />
+      ) : subView === 'wishlist' ? (
         <WishlistSection
           wishlist={wishlist}
           ownedSets={sets}

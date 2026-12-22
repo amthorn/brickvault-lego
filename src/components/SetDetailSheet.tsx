@@ -5,10 +5,12 @@ import {
   Loader2,
   Package,
   Pencil,
+  Sparkles,
   Trash2,
+  UserRound,
   X,
 } from 'lucide-react';
-import { CostBasisMode, LegoSet, ValuationMode } from '../types';
+import { CostBasisMode, LegoSet, OwnedMinifig, ValuationMode } from '../types';
 import {
   formatCents,
   formatMoney,
@@ -24,6 +26,7 @@ import {
 
 interface SetDetailSheetProps {
   setItem: LegoSet;
+  minifigs?: OwnedMinifig[];
   valMode: ValuationMode;
   costMode: CostBasisMode;
   livePricesLoading?: boolean;
@@ -37,6 +40,7 @@ const STORAGE_OPTIONS = ['Display', 'Bags', 'Container', 'Deep Storage', 'Unassi
 
 export const SetDetailSheet: React.FC<SetDetailSheetProps> = ({
   setItem,
+  minifigs = [],
   valMode,
   costMode,
   livePricesLoading = false,
@@ -307,6 +311,98 @@ export const SetDetailSheet: React.FC<SetDetailSheetProps> = ({
               <div className="spec-item-val mono">{formatMoney(currentVal)}</div>
             </div>
           </div>
+
+          {minifigs.length > 0 && (
+            <div
+              className="chart-card"
+              style={{ marginBottom: 14, padding: '12px 14px', borderRadius: 14 }}
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 8,
+                }}
+              >
+                <span
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    fontSize: 11.5,
+                    fontWeight: 700,
+                    color: 'var(--ink-tertiary)',
+                  }}
+                >
+                  <UserRound size={13} /> MINIFIGURES ({minifigs.length})
+                </span>
+                <span className="mono" style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--ink-secondary)' }}>
+                  Est.{' '}
+                  {formatMoneyExact(
+                    minifigs.reduce(
+                      (sum, mf) =>
+                        sum +
+                        (valMode === 'sealed'
+                          ? mf.priceNew ?? mf.priceUsed ?? 0
+                          : mf.priceUsed ?? mf.priceNew ?? 0),
+                      0
+                    )
+                  )}
+                </span>
+              </div>
+
+              <div className="detail-minifig-strip">
+                {minifigs.map((mf) => {
+                  const price =
+                    valMode === 'sealed'
+                      ? mf.priceNew ?? mf.priceUsed
+                      : mf.priceUsed ?? mf.priceNew;
+                  return (
+                    <a
+                      key={mf.id}
+                      href={mf.brickLinkUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="detail-minifig-item"
+                    >
+                      <img src={mf.imageUrl} alt={mf.name} loading="lazy" />
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div
+                          style={{
+                            fontSize: 12,
+                            fontWeight: 700,
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {mf.characterName || mf.name}
+                        </div>
+                        <div
+                          className="mono"
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 5,
+                            fontSize: 10.5,
+                            color: 'var(--ink-secondary)',
+                          }}
+                        >
+                          <span>{price ? formatMoneyExact(price) : mf.id}</span>
+                          {mf.exclusive && (
+                            <span style={{ color: 'var(--brick-gold)', display: 'inline-flex', alignItems: 'center', gap: 2 }}>
+                              <Sparkles size={9} /> Excl.
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </a>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           {setItem.notes && (
             <div
