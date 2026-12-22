@@ -1065,6 +1065,327 @@ app.post('/api/resolve-scan', async (req, res) => {
   });
 });
 
+// ============================================================================
+// Daily End-of-Day Portfolio Valuation Snapshot (Cloud Scheduler -> Cloud Run)
+// ============================================================================
+const SNAPSHOT_PROJECT_ID = process.env.GCP_PROJECT_ID || 'brickvault-lego-2026';
+const SNAPSHOT_FIRESTORE_DB = process.env.FIRESTORE_DATABASE_ID || 'brickvault-db';
+const SNAPSHOT_TIMEZONE = process.env.SNAPSHOT_TIMEZONE || 'America/Los_Angeles';
+const SNAPSHOT_SCHEDULER_SA =
+  process.env.SNAPSHOT_SCHEDULER_SA ||
+  `daily-snapshot-scheduler@${SNAPSHOT_PROJECT_ID}.iam.gserviceaccount.com`;
+const ALLOWED_SCHEDULER_AUDIENCES = [
+  'https://brickvault-lego-240486710931.us-east1.run.app',
+  'https://brickvault-lego-pwri3pjg5a-ue.a.run.app',
+];
+
+function getLocalSnapshotDate(timeZone = SNAPSHOT_TIMEZONE) {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
+}
+
+async function verifyCloudSchedulerOidc(req) {
+  const authHeader = String(req.headers.authorization || '');
+  const match = authHeader.match(/^Bearer\s+([^\s]+)$/i);
+  if (!match) return { ok: false, status: 401, error: 'Missing bearer token' };
+
+  const idToken = match[1];
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 6000);
+  try {
+    const resp = await fetch(
+      `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`,
+      { signal: controller.signal }
+    );
+    clearTimeout(timeout);
+    if (!resp.ok) return { ok: false, status: 401, error: 'Invalid OIDC token' };
+    const info = await resp.json();
+    const aud = String(info.aud || '');
+    const audValid = ALLOWED_SCHEDULER_AUDIENCES.some(
+      (prefix) => aud === prefix || aud.startsWith(`${prefix}/`)
+    );
+    if (info.email_verified !== 'true' || info.email !== SNAPSHOT_SCHEDULER_SA || !audValid) {
+      return { ok: false, status: 403, error: 'Unauthorized scheduler principal' };
+    }
+    return { ok: true, email: info.email };
+  } catch {
+    clearTimeout(timeout);
+    return { ok: false, status: 401, error: 'Token verification failed' };
+  }
+}
+
+async function getGcpMetadataAccessToken() {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 5000);
+  try {
+    const resp = await fetch(
+      'http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token',
+      {
+        signal: controller.signal,
+        headers: { 'Metadata-Flavor': 'Google' },
+      }
+    );
+    clearTimeout(timeout);
+    if (!resp.ok) throw new Error(`Metadata token HTTP ${resp.status}`);
+    const data = await resp.json();
+    if (!data.access_token) throw new Error('Empty metadata access_token');
+    return data.access_token;
+  } catch (err) {
+    clearTimeout(timeout);
+    throw err;
+  }
+}
+
+function fromFirestoreValue(val) {
+  if (!val || typeof val !== 'object') return null;
+  if ('stringValue' in val) return val.stringValue;
+  if ('integerValue' in val) return Number(val.integerValue);
+  if ('doubleValue' in val) return Number(val.doubleValue);
+  if ('booleanValue' in val) return Boolean(val.booleanValue);
+  if ('nullValue' in val) return null;
+  return null;
+}
+
+function fromFirestoreFields(fields) {
+  const out = {};
+  if (!fields || typeof fields !== 'object') return out;
+  for (const [k, v] of Object.entries(fields)) {
+    out[k] = fromFirestoreValue(v);
+  }
+  return out;
+}
+
+function toFirestoreSnapshotFields(snap) {
+  const toDouble = (n) => ({ doubleValue: Math.round((Number(n) || 0) * 100) / 100 });
+  const toInt = (n) => ({ integerValue: String(Math.max(0, Math.round(Number(n) || 0))) });
+  return {
+    ownerId: { stringValue: String(snap.ownerId) },
+    date: { stringValue: String(snap.date) },
+    totalValueUsed: toDouble(snap.totalValueUsed),
+    totalValueSealed: toDouble(snap.totalValueSealed),
+    totalRetail: toDouble(snap.totalRetail),
+    totalCostBasis: toDouble(snap.totalCostBasis),
+    totalSets: toInt(snap.totalSets),
+    uniqueSets: toInt(snap.uniqueSets),
+    totalPieces: toInt(snap.totalPieces),
+    createdAt: { stringValue: String(snap.createdAt) },
+    updatedAt: { stringValue: String(snap.updatedAt) },
+  };
+}
+
+function getFirestoreBaseUrl() {
+  return `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(SNAPSHOT_PROJECT_ID)}/databases/${encodeURIComponent(SNAPSHOT_FIRESTORE_DB)}/documents`;
+}
+
+async function listAllFirestoreLegoSets(accessToken) {
+  const base = getFirestoreBaseUrl();
+  const docs = [];
+  let pageToken = '';
+  for (let page = 0; page < 50; page++) {
+    const url = `${base}/lego_sets?pageSize=300${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`;
+    const resp = await fetch(url, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    if (!resp.ok) {
+      const body = await resp.text().catch(() => '');
+      throw new Error(`Firestore list lego_sets HTTP ${resp.status}: ${body.slice(0, 200)}`);
+    }
+    const json = await resp.json();
+    if (Array.isArray(json.documents)) {
+      for (const d of json.documents) {
+        docs.push(fromFirestoreFields(d.fields));
+      }
+    }
+    if (!json.nextPageToken) break;
+    pageToken = json.nextPageToken;
+  }
+  return docs;
+}
+
+async function getExistingSnapshotCreatedAt(accessToken, docId) {
+  const url = `${getFirestoreBaseUrl()}/portfolio_snapshots/${encodeURIComponent(docId)}`;
+  try {
+    const resp = await fetch(url, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    if (!resp.ok) return null;
+    const json = await resp.json();
+    const fields = fromFirestoreFields(json.fields);
+    return typeof fields.createdAt === 'string' && fields.createdAt.length > 0
+      ? fields.createdAt
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+async function upsertPortfolioSnapshotDoc(accessToken, docId, snap) {
+  const url = `${getFirestoreBaseUrl()}/portfolio_snapshots/${encodeURIComponent(docId)}`;
+  const resp = await fetch(url, {
+    method: 'PATCH',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ fields: toFirestoreSnapshotFields(snap) }),
+  });
+  if (!resp.ok) {
+    const body = await resp.text().catch(() => '');
+    throw new Error(`Firestore upsert portfolio_snapshots/${docId} HTTP ${resp.status}: ${body.slice(0, 200)}`);
+  }
+}
+
+function lookupLivePriceEntry(setNumber, year) {
+  const normKey = String(setNumber || '').trim().toUpperCase();
+  if (!normKey) return null;
+  const withVariant = normKey.includes('-') ? normKey : `${normKey}-1`;
+
+  if (year && yearPriceCache.has(year)) {
+    const ym = yearPriceCache.get(year).bySetNumber;
+    const hit = ym.get(normKey) || ym.get(withVariant);
+    if (hit) return hit;
+  }
+  for (const cached of yearPriceCache.values()) {
+    const hit = cached.bySetNumber.get(normKey) || cached.bySetNumber.get(withVariant);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+/**
+ * End-of-day automated snapshot endpoint triggered by Google Cloud Scheduler.
+ * Refreshes live Brickset prices for all release years in active collections,
+ * computes daily Built/Used and New/Sealed portfolio totals per owner, and writes
+ * to Firestore `portfolio_snapshots/{ownerId}_{YYYY-MM-DD}`.
+ */
+app.post('/api/cron/daily-snapshot', async (req, res) => {
+  const authCheck = await verifyCloudSchedulerOidc(req);
+  if (!authCheck.ok) {
+    return res.status(authCheck.status).json({ error: authCheck.error });
+  }
+
+  try {
+    const accessToken = await getGcpMetadataAccessToken();
+    const allSets = await listAllFirestoreLegoSets(accessToken);
+
+    const byOwner = new Map();
+    const yearCounts = new Map();
+    for (const s of allSets) {
+      const ownerId = typeof s.ownerId === 'string' ? s.ownerId.trim() : '';
+      if (!ownerId) continue;
+      if (!byOwner.has(ownerId)) byOwner.set(ownerId, []);
+      byOwner.get(ownerId).push(s);
+
+      const yr = Number(s.year);
+      if (Number.isInteger(yr) && yr >= 1950 && yr <= 2035) {
+        yearCounts.set(yr, (yearCounts.get(yr) || 0) + 1);
+      }
+    }
+
+    const prioritizedYears = Array.from(yearCounts.entries())
+      .sort((a, b) => b[1] - a[1] || b[0] - a[0])
+      .map(([y]) => y);
+
+    if (prioritizedYears.length > 0) {
+      enqueueYearsForLivePrices(prioritizedYears);
+      await waitForYearProgress(prioritizedYears, 110000);
+    }
+
+    const date = getLocalSnapshotDate(SNAPSHOT_TIMEZONE);
+    const nowIso = new Date().toISOString();
+    const results = [];
+
+    for (const [ownerId, ownerSets] of byOwner.entries()) {
+      let totalValueUsed = 0;
+      let totalValueSealed = 0;
+      let totalRetail = 0;
+      let totalCostBasis = 0;
+      let totalSets = 0;
+      let totalPieces = 0;
+
+      for (const s of ownerSets) {
+        const qty = Math.max(1, Math.round(Number(s.quantity) || 1));
+        const yr = Number(s.year) || 0;
+        const live = lookupLivePriceEntry(s.setNumber, yr);
+
+        const retail =
+          live && live.retailPrice !== null && Number.isFinite(live.retailPrice) && live.retailPrice > 0
+            ? live.retailPrice
+            : Number(s.retailPrice) || 0;
+        const used =
+          live &&
+          live.marketValueUsed !== null &&
+          Number.isFinite(live.marketValueUsed) &&
+          live.marketValueUsed > 0
+            ? live.marketValueUsed
+            : Number(s.marketValueUsed) || 0;
+        const sealed =
+          live &&
+          live.marketValueSealed !== null &&
+          Number.isFinite(live.marketValueSealed) &&
+          live.marketValueSealed > 0
+            ? live.marketValueSealed
+            : Number(s.marketValueSealed) || 0;
+
+        const paidUnit =
+          s.actuallyPaid !== null && s.actuallyPaid !== undefined && Number.isFinite(Number(s.actuallyPaid))
+            ? Number(s.actuallyPaid)
+            : retail;
+
+        totalSets += qty;
+        totalPieces += Math.max(0, Math.round(Number(s.partCount) || 0)) * qty;
+        totalValueUsed += used * qty;
+        totalValueSealed += sealed * qty;
+        totalRetail += retail * qty;
+        totalCostBasis += paidUnit * qty;
+      }
+
+      const docId = `${ownerId}_${date}`;
+      const existingCreatedAt = await getExistingSnapshotCreatedAt(accessToken, docId);
+      const snap = {
+        ownerId,
+        date,
+        totalValueUsed: Math.round(totalValueUsed * 100) / 100,
+        totalValueSealed: Math.round(totalValueSealed * 100) / 100,
+        totalRetail: Math.round(totalRetail * 100) / 100,
+        totalCostBasis: Math.round(totalCostBasis * 100) / 100,
+        totalSets,
+        uniqueSets: ownerSets.length,
+        totalPieces,
+        createdAt: existingCreatedAt || nowIso,
+        updatedAt: nowIso,
+      };
+
+      await upsertPortfolioSnapshotDoc(accessToken, docId, snap);
+      results.push({
+        date,
+        uniqueSets: snap.uniqueSets,
+        totalSets: snap.totalSets,
+        totalValueUsed: snap.totalValueUsed,
+        totalValueSealed: snap.totalValueSealed,
+      });
+    }
+
+    return res.json({
+      status: 'ok',
+      date,
+      timeZone: SNAPSHOT_TIMEZONE,
+      ownersSnapshotted: results.length,
+      totalSetsProcessed: allSets.length,
+      yearsWarmed: prioritizedYears.filter((y) => isYearFresh(y)).length,
+      totalYears: prioritizedYears.length,
+      snapshots: results,
+    });
+  } catch (err) {
+    console.error('Daily snapshot job failed:', err);
+    return res.status(500).json({ error: err?.message || 'Daily snapshot failed' });
+  }
+});
+
 const distDir = path.join(__dirname, 'dist');
 app.use(
   '/assets',

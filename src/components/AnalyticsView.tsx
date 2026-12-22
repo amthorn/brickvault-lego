@@ -12,8 +12,8 @@ import {
   Filler,
   ChartOptions,
 } from 'chart.js';
-import { Bar, Doughnut, Scatter } from 'react-chartjs-2';
-import { CostBasisMode, LegoSet, ValuationMode } from '../types';
+import { Bar, Doughnut, Line, Scatter } from 'react-chartjs-2';
+import { CostBasisMode, LegoSet, PortfolioSnapshot, ValuationMode } from '../types';
 import {
   formatMoney,
   formatNumber,
@@ -35,8 +35,34 @@ ChartJS.register(
   Filler
 );
 
+type HistoryRange = '7d' | '30d' | '90d' | '1y' | 'all';
+
+function formatShortDate(isoDate: string): string {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  if (!y || !m || !d) return isoDate;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    timeZone: 'UTC',
+  });
+}
+
+function formatFullDate(isoDate: string): string {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  if (!y || !m || !d) return isoDate;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    timeZone: 'UTC',
+  });
+}
+
 interface AnalyticsViewProps {
   sets: LegoSet[];
+  snapshots: PortfolioSnapshot[];
   valMode: ValuationMode;
   setValMode: (m: ValuationMode) => void;
   costMode: CostBasisMode;
@@ -46,6 +72,7 @@ interface AnalyticsViewProps {
 
 export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
   sets,
+  snapshots,
   valMode,
   setValMode,
   costMode,
@@ -53,11 +80,144 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
   onSelectSet,
 }) => {
   const [leaderMode, setLeaderMode] = useState<'value' | 'roi' | 'parts'>('value');
+  const [historyRange, setHistoryRange] = useState<HistoryRange>('30d');
 
   const tickColor = isDark ? '#A1A1AA' : '#57534E';
   const legendColor = isDark ? '#E4E4E7' : '#27272A';
   const gridColor = isDark ? 'rgba(255,255,255,0.08)' : 'rgba(23,23,23,0.06)';
   const cardBorderBg = isDark ? '#1A1C20' : '#FFFFFF';
+
+  // 0. Historical Daily Portfolio Snapshots (Built/Used & New/Sealed)
+  const filteredSnapshots = useMemo(() => {
+    const sorted = [...snapshots].sort((a, b) => a.date.localeCompare(b.date));
+    if (sorted.length === 0 || historyRange === 'all') return sorted;
+
+    const daysMap: Record<Exclude<HistoryRange, 'all'>, number> = {
+      '7d': 7,
+      '30d': 30,
+      '90d': 90,
+      '1y': 365,
+    };
+    const latestDateStr = sorted[sorted.length - 1].date;
+    const [y, m, d] = latestDateStr.split('-').map(Number);
+    const latestUtc = Date.UTC(y, (m || 1) - 1, d || 1);
+    const cutoffIso = new Date(latestUtc - (daysMap[historyRange] - 1) * 86400000)
+      .toISOString()
+      .slice(0, 10);
+
+    const within = sorted.filter((s) => s.date >= cutoffIso);
+    return within.length > 0 ? within : sorted.slice(-1);
+  }, [snapshots, historyRange]);
+
+  const historySummary = useMemo(() => {
+    if (filteredSnapshots.length === 0) return null;
+    const first = filteredSnapshots[0];
+    const latest = filteredSnapshots[filteredSnapshots.length - 1];
+    const usedDelta = latest.totalValueUsed - first.totalValueUsed;
+    const usedDeltaPct =
+      first.totalValueUsed > 0 ? (usedDelta / first.totalValueUsed) * 100 : 0;
+    const sealedDelta = latest.totalValueSealed - first.totalValueSealed;
+    const sealedDeltaPct =
+      first.totalValueSealed > 0 ? (sealedDelta / first.totalValueSealed) * 100 : 0;
+    return {
+      first,
+      latest,
+      hasRangeDelta: filteredSnapshots.length >= 2,
+      usedDelta,
+      usedDeltaPct,
+      sealedDelta,
+      sealedDeltaPct,
+    };
+  }, [filteredSnapshots]);
+
+  const historyLineData = useMemo(() => {
+    const pointRadius = filteredSnapshots.length <= 14 ? 4.5 : 2;
+    return {
+      labels: filteredSnapshots.map((s) => formatShortDate(s.date)),
+      datasets: [
+        {
+          label: 'New / Sealed ($)',
+          data: filteredSnapshots.map((s) => Math.round(s.totalValueSealed)),
+          borderColor: isDark ? '#F5B82E' : '#D99100',
+          backgroundColor: isDark ? 'rgba(245, 184, 46, 0.14)' : 'rgba(217, 145, 0, 0.12)',
+          pointBackgroundColor: isDark ? '#F5B82E' : '#D99100',
+          pointBorderColor: cardBorderBg,
+          pointBorderWidth: 1.5,
+          pointRadius,
+          pointHoverRadius: 6,
+          borderWidth: 2.5,
+          tension: 0.28,
+          fill: true,
+        },
+        {
+          label: 'Built / Used ($)',
+          data: filteredSnapshots.map((s) => Math.round(s.totalValueUsed)),
+          borderColor: isDark ? '#EF3E3E' : '#D62828',
+          backgroundColor: isDark ? 'rgba(239, 62, 62, 0.16)' : 'rgba(214, 40, 40, 0.12)',
+          pointBackgroundColor: isDark ? '#EF3E3E' : '#D62828',
+          pointBorderColor: cardBorderBg,
+          pointBorderWidth: 1.5,
+          pointRadius,
+          pointHoverRadius: 6,
+          borderWidth: 2.5,
+          tension: 0.28,
+          fill: true,
+        },
+      ],
+    };
+  }, [filteredSnapshots, isDark, cardBorderBg]);
+
+  const historyLineOpts: ChartOptions<'line'> = useMemo(
+    () => ({
+      responsive: true,
+      maintainAspectRatio: false,
+      interaction: { mode: 'index', intersect: false },
+      plugins: {
+        legend: {
+          position: 'bottom',
+          labels: { boxWidth: 10, color: legendColor, font: { size: 11 } },
+        },
+        tooltip: {
+          callbacks: {
+            title: (items) => {
+              const idx = items[0]?.dataIndex ?? 0;
+              const snap = filteredSnapshots[idx];
+              return snap ? formatFullDate(snap.date) : '';
+            },
+            label: (ctx) => {
+              const val = Number(ctx.parsed.y || 0);
+              return ` ${ctx.dataset.label}: ${formatMoney(val)}`;
+            },
+            afterBody: (items) => {
+              const idx = items[0]?.dataIndex ?? 0;
+              const snap = filteredSnapshots[idx];
+              if (!snap) return '';
+              return `\nSets: ${snap.totalSets} · Cost Basis: ${formatMoney(snap.totalCostBasis)}`;
+            },
+          },
+        },
+      },
+      scales: {
+        x: {
+          grid: { display: false },
+          ticks: {
+            color: tickColor,
+            font: { size: 10.5 },
+            maxTicksLimit: 7,
+          },
+        },
+        y: {
+          grid: { color: gridColor },
+          ticks: {
+            color: tickColor,
+            callback: (v) => `$${Number(v).toLocaleString()}`,
+            font: { size: 10.5 },
+          },
+        },
+      },
+    }),
+    [filteredSnapshots, legendColor, tickColor, gridColor]
+  );
 
   // 1. Theme Cost vs Market Value
   const themeBreakdown = useMemo(() => {
@@ -369,6 +529,100 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
       </div>
 
       <div className="chart-grid">
+        {/* 0. Daily Historical Portfolio Value (Built/Used & New/Sealed) */}
+        <section className="chart-card wide">
+          <div className="chart-card-head" style={{ flexWrap: 'wrap' }}>
+            <div>
+              <h2 className="chart-title">Portfolio Value Over Time</h2>
+              <p className="chart-subtitle">
+                Daily end-of-day snapshots — Built/Used vs. New/Sealed
+              </p>
+            </div>
+            <div className="segmented light" role="group" aria-label="History timeframe">
+              {(
+                [
+                  ['7d', '7D'],
+                  ['30d', '30D'],
+                  ['90d', '90D'],
+                  ['1y', '1Y'],
+                  ['all', 'All'],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  className={historyRange === key ? 'active' : ''}
+                  onClick={() => setHistoryRange(key)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {historySummary && (
+            <div className="history-kpi-row">
+              <div className="history-kpi-box">
+                <div className="history-kpi-top">
+                  <span className="history-dot used" />
+                  <span>Built / Used</span>
+                </div>
+                <div className="history-kpi-val mono">
+                  {formatMoney(historySummary.latest.totalValueUsed)}
+                </div>
+                <div
+                  className={`history-kpi-delta mono ${
+                    historySummary.hasRangeDelta
+                      ? historySummary.usedDelta >= 0
+                        ? 'up'
+                        : 'down'
+                      : ''
+                  }`}
+                >
+                  {historySummary.hasRangeDelta
+                    ? `${historySummary.usedDelta >= 0 ? '+' : ''}${formatMoney(historySummary.usedDelta)} (${historySummary.usedDeltaPct >= 0 ? '+' : ''}${historySummary.usedDeltaPct.toFixed(1)}%)`
+                    : `Baseline · ${formatShortDate(historySummary.latest.date)}`}
+                </div>
+              </div>
+
+              <div className="history-kpi-box">
+                <div className="history-kpi-top">
+                  <span className="history-dot sealed" />
+                  <span>New / Sealed</span>
+                </div>
+                <div className="history-kpi-val mono">
+                  {formatMoney(historySummary.latest.totalValueSealed)}
+                </div>
+                <div
+                  className={`history-kpi-delta mono ${
+                    historySummary.hasRangeDelta
+                      ? historySummary.sealedDelta >= 0
+                        ? 'up'
+                        : 'down'
+                      : ''
+                  }`}
+                >
+                  {historySummary.hasRangeDelta
+                    ? `${historySummary.sealedDelta >= 0 ? '+' : ''}${formatMoney(historySummary.sealedDelta)} (${historySummary.sealedDeltaPct >= 0 ? '+' : ''}${historySummary.sealedDeltaPct.toFixed(1)}%)`
+                    : `Baseline · ${formatShortDate(historySummary.latest.date)}`}
+                </div>
+              </div>
+            </div>
+          )}
+
+          <div className="chart-wrap">
+            <Line data={historyLineData} options={historyLineOpts} />
+          </div>
+
+          <div className="history-caption">
+            <span className="mono">
+              {filteredSnapshots.length}{' '}
+              {filteredSnapshots.length === 1 ? 'daily snapshot' : 'daily snapshots'}
+            </span>
+            <span>Auto-saved nightly at 11:55 PM PT</span>
+          </div>
+        </section>
+
         {/* 1. Theme Cost vs Market Value */}
         <section className="chart-card wide">
           <div className="chart-card-head">

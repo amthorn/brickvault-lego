@@ -97,6 +97,21 @@ export interface UpcomingLegoSet {
   legoUrl: string;
 }
 
+export interface PortfolioSnapshot {
+  id: string;
+  ownerId?: string;
+  date: string; // YYYY-MM-DD
+  totalValueUsed: number;
+  totalValueSealed: number;
+  totalRetail: number;
+  totalCostBasis: number;
+  totalSets: number;
+  uniqueSets: number;
+  totalPieces: number;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
 export type ValuationMode = 'used' | 'sealed';
 export type CostBasisMode = 'hybrid' | 'paid_only' | 'retail';
 export type ThemeMode = 'light' | 'dark' | 'system';

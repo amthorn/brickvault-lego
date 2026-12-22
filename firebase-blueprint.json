@@ -304,6 +304,75 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "PortfolioSnapshot": {
+      "title": "Daily Portfolio Snapshot",
+      "description": "End-of-day snapshot of a collector's total LEGO portfolio valuation (Built/Used and New/Sealed) for historical charting.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the collection owner",
+          "maxLength": 128
+        },
+        "date": {
+          "type": "string",
+          "description": "Snapshot calendar date in YYYY-MM-DD format",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "maxLength": 10
+        },
+        "totalValueUsed": {
+          "type": "number",
+          "description": "Total Built/Used portfolio market value in USD"
+        },
+        "totalValueSealed": {
+          "type": "number",
+          "description": "Total New/Sealed portfolio market value in USD"
+        },
+        "totalRetail": {
+          "type": "number",
+          "description": "Total original US MSRP in USD"
+        },
+        "totalCostBasis": {
+          "type": "number",
+          "description": "Total hybrid cost basis (paid when logged, else MSRP) in USD"
+        },
+        "totalSets": {
+          "type": "integer",
+          "description": "Total set count including duplicate quantities"
+        },
+        "uniqueSets": {
+          "type": "integer",
+          "description": "Number of distinct LEGO sets owned"
+        },
+        "totalPieces": {
+          "type": "integer",
+          "description": "Total piece count across all owned sets"
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "ISO creation timestamp",
+          "maxLength": 40
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "ISO last-updated timestamp",
+          "maxLength": 40
+        }
+      },
+      "required": [
+        "ownerId",
+        "date",
+        "totalValueUsed",
+        "totalValueSealed",
+        "totalRetail",
+        "totalCostBasis",
+        "totalSets",
+        "uniqueSets",
+        "totalPieces",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -318,6 +387,10 @@
     "/bag_entries/{docId}": {
       "schema": "BagEntry",
       "description": "Per-user individual bag-weight entries with strict schema and bounds."
+    },
+    "/portfolio_snapshots/{docId}": {
+      "schema": "PortfolioSnapshot",
+      "description": "Per-user daily end-of-day portfolio valuation snapshots (Built/Used and New/Sealed) over time."
     }
   }
 }
