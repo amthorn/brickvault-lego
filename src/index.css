@@ -2516,3 +2516,48 @@ textarea {
 .image-preview-empty.err {
   color: var(--brick-red);
 }
+
+/* Offline Store-Check Banner & Status Pill */
+.offline-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 13px;
+  margin-bottom: 14px;
+  border-radius: var(--radius-md);
+  background: var(--brick-gold-soft);
+  border: 1px solid rgba(217, 145, 0, 0.34);
+  color: var(--ink);
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+.offline-banner strong {
+  color: var(--ink);
+}
+
+.offline-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  font-size: 11.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.offline-status-pill.online {
+  background: var(--gain-soft);
+  color: var(--gain);
+}
+
+.offline-status-pill.offline {
+  background: var(--brick-gold-soft);
+  color: #b45309;
+}
+
+[data-theme='dark'] .offline-status-pill.offline {
+  color: var(--brick-gold);
+}
+

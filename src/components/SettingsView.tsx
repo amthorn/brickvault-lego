@@ -1,6 +1,19 @@
 import React, { useState } from 'react';
 import { User } from 'firebase/auth';
-import { Download, Hand, LogIn, LogOut, Moon, RefreshCw, Scale, Smartphone, Sun } from 'lucide-react';
+import {
+  Download,
+  Hand,
+  HardDriveDownload,
+  LogIn,
+  LogOut,
+  Moon,
+  RefreshCw,
+  Scale,
+  Smartphone,
+  Sun,
+  Wifi,
+  WifiOff,
+} from 'lucide-react';
 import { CostBasisMode, LegoSet, ThemeMode, ValuationMode } from '../types';
 import { getStandaloneUrl, isEmbeddedIframe } from '../firebase';
 
@@ -15,9 +28,13 @@ interface SettingsViewProps {
   themeMode: ThemeMode;
   setThemeMode: (m: ThemeMode) => void;
   isDark: boolean;
+  isOnline: boolean;
+  offlineCachedAt: string | null;
+  offlineCachedCount: number;
   seeding: boolean;
   onSayHiToChris: () => void;
   onOpenRepack: () => void;
+  onPrecacheImages: () => Promise<number>;
   onSignIn: () => Promise<void>;
   onSignOut: () => Promise<void>;
   onReimport: () => Promise<void>;
@@ -35,15 +52,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   themeMode,
   setThemeMode,
   isDark,
+  isOnline,
+  offlineCachedAt,
+  offlineCachedCount,
   seeding,
   onSayHiToChris,
   onOpenRepack,
+  onPrecacheImages,
   onSignIn,
   onSignOut,
   onReimport,
   onToast,
 }) => {
   const [confirmReimport, setConfirmReimport] = useState(false);
+  const [cachingPhotos, setCachingPhotos] = useState(false);
 
   const handleExportCsv = () => {
     const headers = [
@@ -255,6 +277,61 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
           </div>
         )}
+      </section>
+
+      {/* Offline Store-Check Cache */}
+      <section className="chart-card">
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginBottom: 8, flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            {isOnline ? (
+              <Wifi size={17} color="var(--gain)" />
+            ) : (
+              <WifiOff size={17} color="var(--brick-gold)" />
+            )}
+            <h2 className="chart-title">Offline Store-Check Cache</h2>
+          </div>
+          <span className={`offline-status-pill ${isOnline ? 'online' : 'offline'}`}>
+            {isOnline ? 'Online' : 'Offline Mode'}
+          </span>
+        </div>
+
+        <p style={{ margin: '0 0 12px', fontSize: 12.5, color: 'var(--ink-secondary)', lineHeight: 1.45 }}>
+          Your vault is automatically cached on this device so you can search sets or scan a box QR/barcode to check if you own it even inside stores with weak or no cell signal.
+        </p>
+
+        <div className="toggle-row" style={{ flexWrap: 'wrap' }}>
+          <div>
+            <div style={{ fontWeight: 700, fontSize: 13.5 }}>
+              {offlineCachedCount > 0 ? `${offlineCachedCount} sets cached locally` : `${sets.length} sets ready`}
+            </div>
+            <div style={{ fontSize: 11.5, color: 'var(--ink-secondary)' }}>
+              {offlineCachedAt
+                ? `Last cached ${new Date(offlineCachedAt).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}`
+                : 'Sign in while online to save a personal offline snapshot'}
+            </div>
+          </div>
+          <button
+            type="button"
+            className="btn-secondary"
+            disabled={!isOnline || cachingPhotos}
+            onClick={async () => {
+              setCachingPhotos(true);
+              try {
+                const count = await onPrecacheImages();
+                if (count > 0) {
+                  onToast(`Caching ${count} set photos for offline store checks`);
+                } else {
+                  onToast('Service worker is warming up — reload once and try again');
+                }
+              } finally {
+                setCachingPhotos(false);
+              }
+            }}
+          >
+            <HardDriveDownload size={15} />
+            {cachingPhotos ? 'Caching...' : 'Cache Photos for Offline'}
+          </button>
+        </div>
       </section>
 
       {/* Valuation Preferences */}
