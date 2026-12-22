@@ -11,6 +11,7 @@ import {
   Settings,
   Sparkles,
   Vault,
+  WifiOff,
   X,
 } from 'lucide-react';
 import { useBrickVault } from './hooks/useBrickVault';
@@ -39,6 +40,9 @@ export function App() {
   const {
     user,
     isPreview,
+    isOnline,
+    offlineCachedAt,
+    offlineCachedCount,
     seeding,
     livePricesLoading,
     errorMsg,
@@ -54,6 +58,7 @@ export function App() {
     addBagEntry,
     deleteBagEntry,
     reimportSpreadsheet,
+    precacheImagesForOffline,
     clearError,
   } = useBrickVault();
 
@@ -195,7 +200,7 @@ export function App() {
             <div>
               <div className="brand-title">BrickVault</div>
               <div className="brand-sub mono">
-                {sets.length} SETS · {seeding ? 'IMPORTING...' : user ? 'SYNCED' : 'PREVIEW'}
+                {sets.length} SETS · {!isOnline ? 'OFFLINE · CACHED' : seeding ? 'IMPORTING...' : user ? 'SYNCED' : 'PREVIEW'}
               </div>
             </div>
           </div>
@@ -208,7 +213,7 @@ export function App() {
                 onClick={() => setActiveTab('settings')}
               >
                 {user.photoURL && <img src={user.photoURL} alt="" className="auth-avatar" />}
-                <span>Synced</span>
+                <span>{isOnline ? 'Synced' : 'Cached'}</span>
               </button>
             ) : (
               <button type="button" className="auth-chip" onClick={handleSignInClick}>
@@ -244,6 +249,14 @@ export function App() {
 
       {/* Main Content */}
       <main className="main-content">
+        {!isOnline && (
+          <div className="offline-banner" role="status">
+            <WifiOff size={17} color="var(--brick-gold)" style={{ flexShrink: 0 }} />
+            <div>
+              <strong>Offline Store-Check Mode</strong> · Searching {sets.length} cached sets — scan a box or search any set # to check if you already own it.
+            </div>
+          </div>
+        )}
         {postSaveInsiders && (
           <div className="insiders-card" style={{ marginBottom: 16 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, marginBottom: 6 }}>
@@ -400,12 +413,16 @@ export function App() {
             themeMode={themeMode}
             setThemeMode={setThemeMode}
             isDark={isDark}
+            isOnline={isOnline}
+            offlineCachedAt={offlineCachedAt}
+            offlineCachedCount={offlineCachedCount}
             seeding={seeding}
             onSayHiToChris={() => {
               setChrisRunId((n) => n + 1);
               setChrisActive(true);
             }}
             onOpenRepack={() => setActiveTab('repack')}
+            onPrecacheImages={precacheImagesForOffline}
             onSignIn={handleSignInClick}
             onSignOut={async () => {
               await handleSignOut();

@@ -40,6 +40,35 @@ function makeSnapshotDocId(uid: string, date: string): string {
   return `${uid}_${date}`;
 }
 
+const OFFLINE_CACHE_KEY = 'brickvault_offline_cache_v1';
+
+interface OfflineVaultCache {
+  uid: string;
+  savedAt: string;
+  sets: LegoSet[];
+  snapshots: PortfolioSnapshot[];
+}
+
+function readOfflineVaultCache(): OfflineVaultCache | null {
+  try {
+    const raw = window.localStorage.getItem(OFFLINE_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as OfflineVaultCache;
+    if (!parsed || !Array.isArray(parsed.sets)) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function writeOfflineVaultCache(payload: OfflineVaultCache): void {
+  try {
+    window.localStorage.setItem(OFFLINE_CACHE_KEY, JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota errors in restricted browsing modes
+  }
+}
+
 interface SeedBagEntry {
   bag: string;
   originalOz: number | null;
@@ -119,6 +148,12 @@ interface StoredBagLogDoc {
 export function useBrickVault() {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+  const [offlineCache, setOfflineCache] = useState<OfflineVaultCache | null>(() =>
+    typeof window !== 'undefined' ? readOfflineVaultCache() : null
+  );
   const [cloudSets, setCloudSets] = useState<LegoSet[]>([]);
   const [cloudBagHeaders, setCloudBagHeaders] = useState<StoredBagLogDoc[]>([]);
   const [cloudBagEntries, setCloudBagEntries] = useState<BagWeightEntry[]>([]);
@@ -129,6 +164,17 @@ export function useBrickVault() {
   const [authPopupError, setAuthPopupError] = useState<string | null>(null);
   const seededUidRef = useRef<string | null>(null);
   const lastWrittenSnapshotSigRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const handleOnline = () => setIsOnline(true);
+    const handleOffline = () => setIsOnline(false);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
 
   const previewSets = useMemo(() => buildPreviewSets(), []);
   const previewBags = useMemo(() => buildPreviewBags(), []);
@@ -430,6 +476,12 @@ export function useBrickVault() {
   const handleSignOut = useCallback(async () => {
     seededUidRef.current = null;
     setAuthPopupError(null);
+    setOfflineCache(null);
+    try {
+      window.localStorage.removeItem(OFFLINE_CACHE_KEY);
+    } catch {
+      // Ignore storage access errors
+    }
     await signOutUser();
   }, []);
 
@@ -698,7 +750,33 @@ export function useBrickVault() {
       .sort((a, b) => a.setName.localeCompare(b.setName));
   }, [cloudBagHeaders, cloudBagEntries]);
 
-  const baseSets = user ? (cloudSets.length > 0 || !seeding ? cloudSets : previewSets) : previewSets;
+  const cachedSetsForUser = useMemo(() => {
+    if (!offlineCache || offlineCache.sets.length === 0) return null;
+    if (user && offlineCache.uid === user.uid) return offlineCache.sets;
+    if (!user && (!authReady || !isOnline)) return offlineCache.sets;
+    return null;
+  }, [offlineCache, user, authReady, isOnline]);
+
+  const usingOfflineCache = useMemo(() => {
+    if (!cachedSetsForUser) return false;
+    if (!isOnline) return true;
+    if (user && loadingCloud && cloudSets.length === 0) return true;
+    if (!authReady) return true;
+    return false;
+  }, [cachedSetsForUser, isOnline, user, loadingCloud, cloudSets.length, authReady]);
+
+  const baseSets = useMemo(() => {
+    if (user) {
+      if (cloudSets.length > 0) return cloudSets;
+      if ((loadingCloud || !isOnline) && cachedSetsForUser) return cachedSetsForUser;
+      return !seeding ? cloudSets : previewSets;
+    }
+    if (cachedSetsForUser && (!isOnline || !authReady)) {
+      return cachedSetsForUser;
+    }
+    return previewSets;
+  }, [user, cloudSets, loadingCloud, isOnline, cachedSetsForUser, seeding, previewSets, authReady]);
+
   const activeBags = user ? (assembledCloudBags.length > 0 || !seeding ? assembledCloudBags : previewBags) : previewBags;
 
   type LivePriceRecord = {
@@ -724,6 +802,7 @@ export function useBrickVault() {
   }, []);
 
   useEffect(() => {
+    if (!isOnline) return;
     if (!authReady) return;
     if (user && loadingCloud) return;
     if (baseSets.length === 0) return;
@@ -797,7 +876,7 @@ export function useBrickVault() {
     };
 
     void fetchBatch(pending.map((s) => ({ setNumber: s.setNumber, year: s.year })));
-  }, [authReady, user, loadingCloud, baseSets]);
+  }, [isOnline, authReady, user, loadingCloud, baseSets]);
 
   const activeSets = useMemo(() => {
     if (Object.keys(livePricesByKey).length === 0) return baseSets;
@@ -845,9 +924,31 @@ export function useBrickVault() {
     });
   }, [baseSets, livePricesByKey]);
 
+  // Persist signed-in collection & snapshots to localStorage for instant offline store-check mode
+  const lastOfflineMirrorSigRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!user || loadingCloud || seeding || cloudSets.length === 0) return;
+    if (activeSets.length === 0) return;
+
+    const sig = `${user.uid}_${activeSets.length}_${cloudSnapshots.length}_${livePricesUpdatedAt || ''}_${activeSets
+      .map((s) => `${s.setNumber}:${s.quantity}:${s.updatedAt || ''}:${s.marketValueUsed}`)
+      .join('|')}`;
+    if (lastOfflineMirrorSigRef.current === sig) return;
+    lastOfflineMirrorSigRef.current = sig;
+
+    const payload: OfflineVaultCache = {
+      uid: user.uid,
+      savedAt: new Date().toISOString(),
+      sets: activeSets,
+      snapshots: cloudSnapshots,
+    };
+    writeOfflineVaultCache(payload);
+    setOfflineCache(payload);
+  }, [user, loadingCloud, seeding, cloudSets.length, activeSets, cloudSnapshots, livePricesUpdatedAt]);
+
   // Keep today's snapshot synced whenever signed-in collection & live prices settle
   useEffect(() => {
-    if (!user || loadingCloud || seeding || livePricesLoading) return;
+    if (!isOnline || !user || loadingCloud || seeding || livePricesLoading) return;
     if (activeSets.length === 0) return;
 
     const today = getTodaySnapshotDate();
@@ -896,7 +997,7 @@ export function useBrickVault() {
       // Non-fatal: nightly Cloud Scheduler job also captures the end-of-day snapshot
       lastWrittenSnapshotSigRef.current = null;
     });
-  }, [user, loadingCloud, seeding, livePricesLoading, activeSets, cloudSnapshots]);
+  }, [isOnline, user, loadingCloud, seeding, livePricesLoading, activeSets, cloudSnapshots]);
 
   const activeSnapshots: PortfolioSnapshot[] = useMemo(() => {
     const today = getTodaySnapshotDate();
@@ -915,25 +1016,60 @@ export function useBrickVault() {
       totalPieces: Math.round(summary.totalPieces),
     };
 
-    if (!user) {
+    const cachedSnapshots =
+      offlineCache && (!user || offlineCache.uid === user.uid) && Array.isArray(offlineCache.snapshots)
+        ? offlineCache.snapshots
+        : [];
+    const effectiveSnapshots = cloudSnapshots.length > 0 ? cloudSnapshots : cachedSnapshots;
+
+    if (!user && !usingOfflineCache) {
       return activeSets.length > 0 ? [liveTodayPoint] : [];
     }
 
-    if (cloudSnapshots.length === 0) {
+    if (effectiveSnapshots.length === 0) {
       return activeSets.length > 0 ? [liveTodayPoint] : [];
     }
 
-    const hasToday = cloudSnapshots.some((s) => s.date === today);
+    const hasToday = effectiveSnapshots.some((s) => s.date === today);
     if (!hasToday && activeSets.length > 0) {
-      return [...cloudSnapshots, liveTodayPoint].sort((a, b) => a.date.localeCompare(b.date));
+      return [...effectiveSnapshots, liveTodayPoint].sort((a, b) => a.date.localeCompare(b.date));
     }
-    return cloudSnapshots;
-  }, [user, cloudSnapshots, activeSets]);
+    return effectiveSnapshots;
+  }, [user, usingOfflineCache, cloudSnapshots, offlineCache, activeSets]);
+
+  const precacheImagesForOffline = useCallback(async (): Promise<number> => {
+    const urls = Array.from(
+      new Set(
+        activeSets
+          .map((s) => (s.imageUrl || '').trim())
+          .filter((u) => /^https?:\/\//i.test(u))
+      )
+    );
+    if (urls.length === 0) return 0;
+
+    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+      try {
+        const reg = await navigator.serviceWorker.ready;
+        const worker = navigator.serviceWorker.controller || reg.active;
+        if (worker) {
+          worker.postMessage({ type: 'PRECACHE_IMAGES', urls });
+          return urls.length;
+        }
+      } catch {
+        // Fall through if SW isn't active yet
+      }
+    }
+    return 0;
+  }, [activeSets]);
 
   return {
     user,
     authReady,
-    isPreview: !user,
+    isPreview: !user && !usingOfflineCache,
+    isOnline,
+    usingOfflineCache,
+    offlineCachedAt: offlineCache?.savedAt || null,
+    offlineCachedCount: offlineCache?.sets.length || 0,
     loadingCloud,
     seeding,
     livePricesLoading,
@@ -951,6 +1087,7 @@ export function useBrickVault() {
     addBagEntry,
     deleteBagEntry,
     reimportSpreadsheet,
+    precacheImagesForOffline,
     clearError: () => setErrorMsg(null),
   };
 }

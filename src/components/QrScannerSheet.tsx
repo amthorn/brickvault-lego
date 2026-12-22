@@ -55,6 +55,28 @@ export const QrScannerSheet: React.FC<QrScannerSheetProps> = ({
     }
   }, []);
 
+function extractLocalSetNumber(rawText: string): string | null {
+  const trimmed = String(rawText || '').trim();
+  if (!trimmed) return null;
+  if (/^\d{3,6}(-\d)?$/.test(trimmed)) return trimmed;
+
+  const patterns = [
+    /\/go\/\d+\/(\d{4,7})(?:\/|$)/i,
+    /\/product\/[a-z0-9-]+-(\d{4,7})(?:-\d+)?(?:\/|$)/i,
+    /\/building-?instructions\/(\d{4,7})(?:-\d+)?(?:\/|$)/i,
+    /\/sets\/(\d{3,7}(?:-\d+)?)(?:\/|$)/i,
+    /[?&](?:set|setNumber|productId|item|S)=(\d{3,7}(?:-\d+)?)(?:&|$)/i,
+  ];
+  for (const rx of patterns) {
+    const m = trimmed.match(rx);
+    if (m && m[1]) {
+      const cleaned = m[1].replace(/^0+/, '');
+      if (cleaned.length >= 3) return cleaned;
+    }
+  }
+  return null;
+}
+
   const handleDecodedCode = useCallback(
     async (rawText: string) => {
       if (resolvedRef.current) return;
@@ -69,32 +91,36 @@ export const QrScannerSheet: React.FC<QrScannerSheetProps> = ({
       }
       setResolvingCode(rawText);
 
-      try {
-        const resp = await fetch('/api/resolve-scan', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ code: rawText }),
-        });
-        if (resp.ok) {
-          const data: ScanLookupResult = await resp.json();
-          onResolved(data);
-          return;
+      const isLegoUrl = /^https?:\/\/([^/]*\.)?lego\.com/i.test(rawText);
+      const offline = typeof navigator !== 'undefined' && !navigator.onLine;
+
+      if (!offline) {
+        const controller = new AbortController();
+        const timeout = window.setTimeout(() => controller.abort(), 4000);
+        try {
+          const resp = await fetch('/api/resolve-scan', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ code: rawText }),
+            signal: controller.signal,
+          });
+          window.clearTimeout(timeout);
+          if (resp.ok) {
+            const data: ScanLookupResult = await resp.json();
+            onResolved(data);
+            return;
+          }
+        } catch {
+          window.clearTimeout(timeout);
+          // fall back to instant local extraction below
         }
-      } catch {
-        // fallback below
       }
 
-      const isLegoUrl = /^https?:\/\/([^/]*\.)?lego\.com/i.test(rawText);
-      const goMatch = isLegoUrl ? rawText.match(/\/go\/\d+\/(\d{4,7})(?:\/|$)/i) : null;
-      const fallbackSetNum = goMatch
-        ? goMatch[1].replace(/^0+/, '') || null
-        : /^\d{4,6}(-\d)?$/.test(rawText.trim())
-          ? rawText.trim()
-          : null;
+      const fallbackSetNum = extractLocalSetNumber(rawText);
 
       onResolved({
         rawCode: rawText,
-        scanType: isLegoUrl ? 'lego_qr' : 'unknown',
+        scanType: isLegoUrl ? 'lego_qr' : fallbackSetNum ? 'set_number' : 'unknown',
         insidersUrl: isLegoUrl ? rawText : null,
         setNumber: fallbackSetNum,
         metadata: null,
