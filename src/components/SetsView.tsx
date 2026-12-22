@@ -1,6 +1,14 @@
 import React, { useMemo, useState } from 'react';
-import { Package, Search, X } from 'lucide-react';
-import { CostBasisMode, LegoSet, SortKey, ValuationMode } from '../types';
+import { Heart, Package, Search, X } from 'lucide-react';
+import {
+  CostBasisMode,
+  LegoSet,
+  SortKey,
+  UpcomingLegoSet,
+  ValuationMode,
+  WishlistItem,
+  WishlistPriority,
+} from '../types';
 import {
   formatCents,
   formatMoney,
@@ -10,13 +18,30 @@ import {
   getSetValue,
   getThemeColor,
 } from '../utils/stats';
+import { WishlistSection } from './WishlistSection';
 
 interface SetsViewProps {
   sets: LegoSet[];
+  wishlist: WishlistItem[];
   valMode: ValuationMode;
   costMode: CostBasisMode;
   initialFilter?: string;
   onSelectSet: (s: LegoSet) => void;
+  onSaveWishlistItem: (input: {
+    setNumber: string;
+    name: string;
+    theme?: string;
+    year?: number;
+    partCount?: number;
+    retailPrice?: number;
+    priority?: WishlistPriority;
+    notes?: string;
+    imageUrl?: string;
+    legoUrl?: string;
+  }) => Promise<boolean>;
+  onDeleteWishlistItem: (item: WishlistItem) => Promise<boolean>;
+  onMoveWishlistToVault: (upcomingPrefill: UpcomingLegoSet, item: WishlistItem) => void;
+  onToast: (msg: string) => void;
 }
 
 const QUICK_FILTERS = [
@@ -33,11 +58,17 @@ const QUICK_FILTERS = [
 
 export const SetsView: React.FC<SetsViewProps> = ({
   sets,
+  wishlist,
   valMode,
   costMode,
   initialFilter,
   onSelectSet,
+  onSaveWishlistItem,
+  onDeleteWishlistItem,
+  onMoveWishlistToVault,
+  onToast,
 }) => {
+  const [subView, setSubView] = useState<'owned' | 'wishlist'>('owned');
   const [queryText, setQueryText] = useState('');
   const [filter, setFilter] = useState<string>(initialFilter || 'all');
   const [themeFilter, setThemeFilter] = useState<string>('all');
@@ -111,7 +142,39 @@ export const SetsView: React.FC<SetsViewProps> = ({
 
   return (
     <div>
-      <div className="toolbar">
+      <div className="subtab-bar" role="tablist" aria-label="Sets or Gift Wishlist">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={subView === 'owned'}
+          className={`subtab-btn ${subView === 'owned' ? 'active' : ''}`}
+          onClick={() => setSubView('owned')}
+        >
+          <Package size={14} /> Owned ({sets.length})
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={subView === 'wishlist'}
+          className={`subtab-btn ${subView === 'wishlist' ? 'active' : ''}`}
+          onClick={() => setSubView('wishlist')}
+        >
+          <Heart size={14} /> Wishlist ({wishlist.length})
+        </button>
+      </div>
+
+      {subView === 'wishlist' ? (
+        <WishlistSection
+          wishlist={wishlist}
+          ownedSets={sets}
+          onSaveWishlistItem={onSaveWishlistItem}
+          onDeleteWishlistItem={onDeleteWishlistItem}
+          onMoveToVault={onMoveWishlistToVault}
+          onToast={onToast}
+        />
+      ) : (
+        <>
+          <div className="toolbar">
         <div className="search-row">
           <div className="search-box">
             <Search size={17} />
@@ -277,6 +340,8 @@ export const SetsView: React.FC<SetsViewProps> = ({
             );
           })}
         </div>
+      )}
+        </>
       )}
     </div>
   );

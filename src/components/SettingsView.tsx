@@ -1,26 +1,40 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { User } from 'firebase/auth';
 import {
+  Copy,
   Download,
+  ExternalLink,
   Hand,
   HardDriveDownload,
+  Link2,
   LogIn,
   LogOut,
   Moon,
   RefreshCw,
   Scale,
+  Share2,
   Smartphone,
   Sun,
+  Trash2,
   Wifi,
   WifiOff,
 } from 'lucide-react';
-import { CostBasisMode, LegoSet, ThemeMode, ValuationMode } from '../types';
+import {
+  CostBasisMode,
+  LegoSet,
+  PublicShareConfig,
+  PublicShareDoc,
+  ThemeMode,
+  ValuationMode,
+} from '../types';
 import { getStandaloneUrl, isEmbeddedIframe } from '../firebase';
 
 interface SettingsViewProps {
   user: User | null;
   sets: LegoSet[];
+  wishlistCount: number;
   bagLogCount: number;
+  activeShare: PublicShareDoc | null;
   valMode: ValuationMode;
   setValMode: (m: ValuationMode) => void;
   costMode: CostBasisMode;
@@ -35,6 +49,8 @@ interface SettingsViewProps {
   onSayHiToChris: () => void;
   onOpenRepack: () => void;
   onPrecacheImages: () => Promise<number>;
+  onPublishShare: (config: PublicShareConfig) => Promise<string | null>;
+  onRevokeShare: () => Promise<boolean>;
   onSignIn: () => Promise<void>;
   onSignOut: () => Promise<void>;
   onReimport: () => Promise<void>;
@@ -44,7 +60,9 @@ interface SettingsViewProps {
 export const SettingsView: React.FC<SettingsViewProps> = ({
   user,
   sets,
+  wishlistCount,
   bagLogCount,
+  activeShare,
   valMode,
   setValMode,
   costMode,
@@ -59,6 +77,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onSayHiToChris,
   onOpenRepack,
   onPrecacheImages,
+  onPublishShare,
+  onRevokeShare,
   onSignIn,
   onSignOut,
   onReimport,
@@ -66,6 +86,29 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 }) => {
   const [confirmReimport, setConfirmReimport] = useState(false);
   const [cachingPhotos, setCachingPhotos] = useState(false);
+  const [shareTitle, setShareTitle] = useState(
+    activeShare?.title || (user?.displayName ? `${user.displayName.split(' ')[0]}'s LEGO Vault` : 'My LEGO Collection')
+  );
+  const [shareIncludeCollection, setShareIncludeCollection] = useState(
+    activeShare ? activeShare.includeCollection : true
+  );
+  const [shareIncludeWishlist, setShareIncludeWishlist] = useState(
+    activeShare ? activeShare.includeWishlist : true
+  );
+  const [shareShowPrices, setShareShowPrices] = useState(
+    activeShare ? activeShare.showPrices : false
+  );
+  const [publishingShare, setPublishingShare] = useState(false);
+  const [revokingShare, setRevokingShare] = useState(false);
+
+  useEffect(() => {
+    if (activeShare) {
+      setShareTitle(activeShare.title);
+      setShareIncludeCollection(activeShare.includeCollection);
+      setShareIncludeWishlist(activeShare.includeWishlist);
+      setShareShowPrices(activeShare.showPrices);
+    }
+  }, [activeShare]);
 
   const handleExportCsv = () => {
     const headers = [
@@ -331,6 +374,201 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <HardDriveDownload size={15} />
             {cachingPhotos ? 'Caching...' : 'Cache Photos for Offline'}
           </button>
+        </div>
+      </section>
+
+      {/* Shared Read-Only Showcase & Gift Registry Link */}
+      <section className="chart-card">
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginBottom: 8, flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <Share2 size={17} color="var(--brick-red)" />
+            <h2 className="chart-title">Shared Showcase & Gift Wishlist</h2>
+          </div>
+          {activeShare && (
+            <span className="offline-status-pill online">Link Active</span>
+          )}
+        </div>
+
+        <p style={{ margin: '0 0 12px', fontSize: 12.5, color: 'var(--ink-secondary)', lineHeight: 1.45 }}>
+          Share a private, read-only link with family or friends so they can check what you already own (no duplicate gifts!) and browse your Gift Wishlist ({wishlistCount} sets). Prices stay hidden unless you turn them on.
+        </p>
+
+        <div className="form-grid" style={{ gap: 10 }}>
+          <div className="field">
+            <label htmlFor="share-title-input">Showcase Title</label>
+            <input
+              id="share-title-input"
+              type="text"
+              maxLength={100}
+              placeholder="My LEGO Collection"
+              value={shareTitle}
+              onChange={(e) => setShareTitle(e.target.value)}
+            />
+          </div>
+
+          <div className="toggle-row">
+            <div>
+              <div style={{ fontWeight: 700, fontSize: 13.5 }}>Include Owned Collection</div>
+              <div style={{ fontSize: 11.5, color: 'var(--ink-secondary)' }}>
+                Lets gift-givers search your {sets.length} sets to avoid duplicates
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={shareIncludeCollection}
+              aria-label="Include Owned Collection"
+              className={`ios-switch ${shareIncludeCollection ? 'on' : ''}`}
+              onClick={() => setShareIncludeCollection((v) => !v)}
+            >
+              <span className="ios-switch-thumb" />
+            </button>
+          </div>
+
+          <div className="toggle-row">
+            <div>
+              <div style={{ fontWeight: 700, fontSize: 13.5 }}>Include Gift Wishlist</div>
+              <div style={{ fontSize: 11.5, color: 'var(--ink-secondary)' }}>
+                Shows your {wishlistCount} wishlisted sets with priority &amp; LEGO.com links
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={shareIncludeWishlist}
+              aria-label="Include Gift Wishlist"
+              className={`ios-switch ${shareIncludeWishlist ? 'on' : ''}`}
+              onClick={() => setShareIncludeWishlist((v) => !v)}
+            >
+              <span className="ios-switch-thumb" />
+            </button>
+          </div>
+
+          <div className="toggle-row">
+            <div>
+              <div style={{ fontWeight: 700, fontSize: 13.5 }}>Show Portfolio Values &amp; Prices</div>
+              <div style={{ fontSize: 11.5, color: 'var(--ink-secondary)' }}>
+                Off by default — your paid prices, notes &amp; storage are never shared
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={shareShowPrices}
+              aria-label="Show Portfolio Values and Prices"
+              className={`ios-switch ${shareShowPrices ? 'on' : ''}`}
+              onClick={() => setShareShowPrices((v) => !v)}
+            >
+              <span className="ios-switch-thumb" />
+            </button>
+          </div>
+
+          {activeShare && (() => {
+            const shareUrl = `${window.location.origin}/?share=${activeShare.shareId}`;
+            return (
+              <div className="form-grid" style={{ gap: 8, marginTop: 2 }}>
+                <div className="share-link-box mono">
+                  <Link2 size={14} style={{ flexShrink: 0, color: 'var(--brick-red)' }} />
+                  <span>{shareUrl}</span>
+                </div>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    style={{ flex: 1, padding: '10px 12px', fontSize: 13 }}
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(shareUrl);
+                        onToast('Copied shareable showcase link!');
+                      } catch {
+                        onToast('Copy failed — select link above to copy');
+                      }
+                    }}
+                  >
+                    <Copy size={14} /> Copy Link
+                  </button>
+                  {typeof navigator !== 'undefined' && typeof navigator.share === 'function' && (
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      style={{ padding: '10px 12px', fontSize: 13 }}
+                      onClick={() => {
+                        void navigator
+                          .share({
+                            title: activeShare.title,
+                            text: `Check out my LEGO collection & gift wishlist!`,
+                            url: shareUrl,
+                          })
+                          .catch(() => {});
+                      }}
+                    >
+                      <Share2 size={14} /> Share
+                    </button>
+                  )}
+                  <a
+                    href={shareUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="btn-secondary"
+                    style={{ textDecoration: 'none', padding: '10px 12px', fontSize: 13 }}
+                  >
+                    <ExternalLink size={14} /> Preview
+                  </a>
+                </div>
+              </div>
+            );
+          })()}
+
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 2 }}>
+            <button
+              type="button"
+              className={activeShare ? 'btn-secondary' : 'btn-primary'}
+              style={{ flex: 1 }}
+              disabled={publishingShare || !isOnline || (!shareIncludeCollection && !shareIncludeWishlist)}
+              onClick={async () => {
+                setPublishingShare(true);
+                try {
+                  const id = await onPublishShare({
+                    title: shareTitle.trim() || 'My LEGO Collection',
+                    showPrices: shareShowPrices,
+                    includeCollection: shareIncludeCollection,
+                    includeWishlist: shareIncludeWishlist,
+                  });
+                  if (id) {
+                    onToast(activeShare ? 'Updated shared showcase snapshot!' : 'Created shareable showcase link!');
+                  }
+                } finally {
+                  setPublishingShare(false);
+                }
+              }}
+            >
+              <RefreshCw size={14} className={publishingShare ? 'spin' : ''} />
+              {publishingShare
+                ? 'Publishing...'
+                : activeShare
+                ? 'Update Shared Snapshot'
+                : 'Create Shareable Link'}
+            </button>
+
+            {activeShare && (
+              <button
+                type="button"
+                className="btn-danger"
+                disabled={revokingShare || !isOnline}
+                onClick={async () => {
+                  setRevokingShare(true);
+                  try {
+                    const ok = await onRevokeShare();
+                    if (ok) onToast('Revoked shared showcase link');
+                  } finally {
+                    setRevokingShare(false);
+                  }
+                }}
+              >
+                <Trash2 size={14} /> {revokingShare ? 'Revoking...' : 'Revoke'}
+              </button>
+            )}
+          </div>
         </div>
       </section>
 

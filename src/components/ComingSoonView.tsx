@@ -3,6 +3,7 @@ import {
   CalendarClock,
   Check,
   ExternalLink,
+  Heart,
   Package,
   Plus,
   RefreshCw,
@@ -12,12 +13,14 @@ import {
   X,
 } from 'lucide-react';
 import rawUpcomingSets from '../data/comingSoonSets.json';
-import { LegoSet, UpcomingLegoSet } from '../types';
+import { LegoSet, UpcomingLegoSet, WishlistItem } from '../types';
 import { formatCents, formatMoney, formatMoneyExact, formatNumber, getThemeColor } from '../utils/stats';
 
 interface ComingSoonViewProps {
   ownedSets: LegoSet[];
+  wishlist: WishlistItem[];
   onAddToVault: (upcoming: UpcomingLegoSet) => void;
+  onToggleWishlist: (upcoming: UpcomingLegoSet) => Promise<void>;
 }
 
 type UpcomingSort = 'date_asc' | 'price_desc' | 'price_asc' | 'parts_desc' | 'cpp_asc';
@@ -109,7 +112,12 @@ const UpcomingThumb: React.FC<{ src: string; alt: string }> = ({ src, alt }) => 
   );
 };
 
-export const ComingSoonView: React.FC<ComingSoonViewProps> = ({ ownedSets, onAddToVault }) => {
+export const ComingSoonView: React.FC<ComingSoonViewProps> = ({
+  ownedSets,
+  wishlist,
+  onAddToVault,
+  onToggleWishlist,
+}) => {
   const initialWindow = useMemo(() => getUtcWindow(), []);
   const [windowStart, setWindowStart] = useState(initialWindow.windowStart);
   const [windowEnd, setWindowEnd] = useState(initialWindow.windowEnd);
@@ -165,6 +173,14 @@ export const ComingSoonView: React.FC<ComingSoonViewProps> = ({ ownedSets, onAdd
     }
     return set;
   }, [ownedSets]);
+
+  const wishlistedBaseSetNums = useMemo(() => {
+    const set = new Set<string>();
+    for (const w of wishlist) {
+      set.add(normalizeSetBase(w.setNumber));
+    }
+    return set;
+  }, [wishlist]);
 
   const months = useMemo(() => {
     const counts = new Map<string, number>();
@@ -473,7 +489,9 @@ export const ComingSoonView: React.FC<ComingSoonViewProps> = ({ ownedSets, onAdd
           {filtered.map((item) => {
             const days = getDaysUntil(item.releaseDate);
             const cpp = item.partCount > 0 ? item.retailPrice / item.partCount : null;
-            const inVault = ownedBaseSetNums.has(normalizeSetBase(item.setNumber));
+            const baseNum = normalizeSetBase(item.setNumber);
+            const inVault = ownedBaseSetNums.has(baseNum);
+            const isWishlisted = wishlistedBaseSetNums.has(baseNum);
 
             return (
               <article key={item.setNumber} className="coming-card">
@@ -539,6 +557,18 @@ export const ComingSoonView: React.FC<ComingSoonViewProps> = ({ ownedSets, onAdd
                   >
                     LEGO.com <ExternalLink size={13} />
                   </a>
+
+                  {!inVault && (
+                    <button
+                      type="button"
+                      className={`wish-heart-btn ${isWishlisted ? 'active' : ''}`}
+                      aria-label={isWishlisted ? `Remove ${item.name} from wishlist` : `Add ${item.name} to wishlist`}
+                      onClick={() => void onToggleWishlist(item)}
+                    >
+                      <Heart size={14} fill={isWishlisted ? 'currentColor' : 'none'} />
+                      <span>{isWishlisted ? 'Saved' : 'Wishlist'}</span>
+                    </button>
+                  )}
 
                   {inVault ? (
                     <span className="coming-in-vault-pill">

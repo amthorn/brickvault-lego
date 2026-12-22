@@ -373,6 +373,57 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "WishlistItem": {
+      "title": "Wishlist Item",
+      "description": "A LEGO set on the user's personal gift wishlist with priority and optional notes.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "setNumber": { "type": "string", "maxLength": 32, "pattern": "^[A-Za-z0-9-]+$" },
+        "name": { "type": "string", "maxLength": 160 },
+        "theme": { "type": "string", "maxLength": 80 },
+        "year": { "type": "integer" },
+        "partCount": { "type": "integer" },
+        "retailPrice": { "type": "number" },
+        "priority": { "type": "string", "enum": ["must_have", "high", "nice_to_have"] },
+        "notes": { "type": "string", "maxLength": 400 },
+        "imageUrl": { "type": "string", "maxLength": 500 },
+        "legoUrl": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": [
+        "ownerId", "setNumber", "name", "theme", "year", "partCount",
+        "retailPrice", "priority", "notes", "imageUrl", "legoUrl",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "PublicShare": {
+      "title": "Public Showcase Share",
+      "description": "Unlisted read-only snapshot of a collector's showcase and gift wishlist keyed by an unguessable token.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "shareId": { "type": "string", "minLength": 20, "maxLength": 64, "pattern": "^[A-Za-z0-9_-]+$" },
+        "title": { "type": "string", "maxLength": 100 },
+        "showPrices": { "type": "boolean" },
+        "includeCollection": { "type": "boolean" },
+        "includeWishlist": { "type": "boolean" },
+        "totalSets": { "type": "integer" },
+        "totalPieces": { "type": "integer" },
+        "totalValueUsed": { "type": ["number", "null"] },
+        "totalValueSealed": { "type": ["number", "null"] },
+        "setsJson": { "type": "string", "maxLength": 200000 },
+        "wishlistJson": { "type": "string", "maxLength": 100000 },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": [
+        "ownerId", "shareId", "title", "showPrices", "includeCollection",
+        "includeWishlist", "totalSets", "totalPieces", "totalValueUsed",
+        "totalValueSealed", "setsJson", "wishlistJson", "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -391,6 +442,14 @@
     "/portfolio_snapshots/{docId}": {
       "schema": "PortfolioSnapshot",
       "description": "Per-user daily end-of-day portfolio valuation snapshots (Built/Used and New/Sealed) over time."
+    },
+    "/wishlist_items/{docId}": {
+      "schema": "WishlistItem",
+      "description": "Per-user personal gift wishlist items with priority and notes."
+    },
+    "/public_shares/{shareId}": {
+      "schema": "PublicShare",
+      "description": "Unlisted read-only showcase and gift registry links readable by token without authentication."
     }
   }
 }

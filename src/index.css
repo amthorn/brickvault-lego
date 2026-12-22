@@ -2561,3 +2561,126 @@ textarea {
   color: var(--brick-gold);
 }
 
+/* Sub-tab switcher (Owned / Wishlist / Minifigs) */
+.subtab-bar {
+  display: flex;
+  gap: 6px;
+  padding: 4px;
+  background: var(--surface-muted);
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  margin-bottom: 12px;
+}
+
+.subtab-btn {
+  flex: 1;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 9px 10px;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.subtab-btn.active {
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.08);
+}
+
+/* Wishlist Priority Badges */
+.mini-badge.priority-must {
+  background: var(--brick-red-soft);
+  color: var(--brick-red);
+}
+
+.mini-badge.priority-high {
+  background: var(--brick-gold-soft);
+  color: #b45309;
+}
+
+[data-theme='dark'] .mini-badge.priority-high {
+  color: var(--brick-gold);
+}
+
+.mini-badge.priority-nice {
+  background: var(--brick-blue-soft);
+  color: var(--brick-blue);
+}
+
+/* Coming Soon Heart Button */
+.wish-heart-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 8px 11px;
+  border-radius: 12px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--ink-secondary);
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.wish-heart-btn.active {
+  background: var(--brick-red-soft);
+  border-color: rgba(214, 40, 40, 0.35);
+  color: var(--brick-red);
+}
+
+/* Shared Showcase Duplicate Checker Pills & Settings Share Box */
+.share-check-pill {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: 11px;
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+.share-check-pill.owned {
+  background: var(--brick-red-soft);
+  color: var(--brick-red);
+}
+
+.share-check-pill.safe {
+  background: var(--gain-soft);
+  color: var(--gain);
+}
+
+.share-check-pill.wish {
+  background: var(--brick-gold-soft);
+  color: #b45309;
+}
+
+[data-theme='dark'] .share-check-pill.wish {
+  color: var(--brick-gold);
+}
+
+.share-link-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: 11px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border-strong);
+  font-size: 12px;
+  color: var(--ink);
+  word-break: break-all;
+}
+
+
