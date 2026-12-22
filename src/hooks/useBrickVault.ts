@@ -20,8 +20,25 @@ import {
   signOutUser,
 } from '../firebase';
 import seedRaw from '../data/seedCollection.json';
-import { BagLog, BagWeightEntry, LegoSet } from '../types';
-import { parseBuildMinutes } from '../utils/stats';
+import { BagLog, BagWeightEntry, LegoSet, PortfolioSnapshot } from '../types';
+import { computePortfolioSummary, parseBuildMinutes } from '../utils/stats';
+
+function getTodaySnapshotDate(): string {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/Los_Angeles',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date());
+  } catch {
+    return new Date().toISOString().slice(0, 10);
+  }
+}
+
+function makeSnapshotDocId(uid: string, date: string): string {
+  return `${uid}_${date}`;
+}
 
 interface SeedBagEntry {
   bag: string;
@@ -105,11 +122,13 @@ export function useBrickVault() {
   const [cloudSets, setCloudSets] = useState<LegoSet[]>([]);
   const [cloudBagHeaders, setCloudBagHeaders] = useState<StoredBagLogDoc[]>([]);
   const [cloudBagEntries, setCloudBagEntries] = useState<BagWeightEntry[]>([]);
+  const [cloudSnapshots, setCloudSnapshots] = useState<PortfolioSnapshot[]>([]);
   const [loadingCloud, setLoadingCloud] = useState(false);
   const [seeding, setSeeding] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [authPopupError, setAuthPopupError] = useState<string | null>(null);
   const seededUidRef = useRef<string | null>(null);
+  const lastWrittenSnapshotSigRef = useRef<string | null>(null);
 
   const previewSets = useMemo(() => buildPreviewSets(), []);
   const previewBags = useMemo(() => buildPreviewBags(), []);
@@ -261,6 +280,7 @@ export function useBrickVault() {
     let unsubSets: (() => void) | null = null;
     let unsubBags: (() => void) | null = null;
     let unsubEntries: (() => void) | null = null;
+    let unsubSnapshots: (() => void) | null = null;
 
     const unsubAuth = onAuthStateChanged(auth, (currentUser) => {
       unsubSets?.();
@@ -269,6 +289,8 @@ export function useBrickVault() {
       unsubBags = null;
       unsubEntries?.();
       unsubEntries = null;
+      unsubSnapshots?.();
+      unsubSnapshots = null;
 
       setUser(currentUser);
       setAuthReady(true);
@@ -277,6 +299,7 @@ export function useBrickVault() {
         setCloudSets([]);
         setCloudBagHeaders([]);
         setCloudBagEntries([]);
+        setCloudSnapshots([]);
         setLoadingCloud(false);
         return;
       }
@@ -346,6 +369,26 @@ export function useBrickVault() {
           }
         }
       );
+
+      unsubSnapshots = onSnapshot(
+        query(collection(db, 'portfolio_snapshots'), where('ownerId', '==', currentUser.uid)),
+        (snap) => {
+          const items: PortfolioSnapshot[] = snap.docs
+            .map((d) => ({
+              id: d.id,
+              ...(d.data() as Omit<PortfolioSnapshot, 'id'>),
+            }))
+            .sort((a, b) => a.date.localeCompare(b.date));
+          setCloudSnapshots(items);
+        },
+        (err) => {
+          try {
+            handleFirestoreError(err, OperationType.LIST, 'portfolio_snapshots');
+          } catch {
+            // Non-fatal: history chart falls back cleanly to live current point
+          }
+        }
+      );
     });
 
     return () => {
@@ -353,6 +396,7 @@ export function useBrickVault() {
       unsubSets?.();
       unsubBags?.();
       unsubEntries?.();
+      unsubSnapshots?.();
     };
   }, [seedOwnerCollection]);
 
@@ -801,6 +845,91 @@ export function useBrickVault() {
     });
   }, [baseSets, livePricesByKey]);
 
+  // Keep today's snapshot synced whenever signed-in collection & live prices settle
+  useEffect(() => {
+    if (!user || loadingCloud || seeding || livePricesLoading) return;
+    if (activeSets.length === 0) return;
+
+    const today = getTodaySnapshotDate();
+    const summary = computePortfolioSummary(activeSets, 'used', 'hybrid');
+    const round2 = (n: number) => Math.max(0, Math.round((Number(n) || 0) * 100) / 100);
+
+    const nextUsed = round2(summary.totalValueUsed);
+    const nextSealed = round2(summary.totalValueSealed);
+    const nextRetail = round2(summary.totalRetail);
+    const nextCost = round2(summary.totalCostBasis);
+    const nextTotalSets = Math.max(0, Math.round(summary.totalSets));
+    const nextUniqueSets = Math.max(0, Math.round(summary.uniqueSets));
+    const nextTotalPieces = Math.max(0, Math.round(summary.totalPieces));
+
+    const existingToday = cloudSnapshots.find((s) => s.date === today);
+    const changed =
+      !existingToday ||
+      Math.abs(existingToday.totalValueUsed - nextUsed) >= 1 ||
+      Math.abs(existingToday.totalValueSealed - nextSealed) >= 1 ||
+      existingToday.totalSets !== nextTotalSets ||
+      existingToday.uniqueSets !== nextUniqueSets;
+
+    if (!changed) return;
+
+    const sig = `${user.uid}_${today}_${nextUsed}_${nextSealed}_${nextTotalSets}_${nextUniqueSets}`;
+    if (lastWrittenSnapshotSigRef.current === sig) return;
+    lastWrittenSnapshotSigRef.current = sig;
+
+    const now = new Date().toISOString();
+    const docId = makeSnapshotDocId(user.uid, today);
+    const payload = {
+      ownerId: user.uid,
+      date: today,
+      totalValueUsed: nextUsed,
+      totalValueSealed: nextSealed,
+      totalRetail: nextRetail,
+      totalCostBasis: nextCost,
+      totalSets: nextTotalSets,
+      uniqueSets: nextUniqueSets,
+      totalPieces: nextTotalPieces,
+      createdAt: existingToday?.createdAt || now,
+      updatedAt: now,
+    };
+
+    setDoc(doc(db, 'portfolio_snapshots', docId), payload).catch(() => {
+      // Non-fatal: nightly Cloud Scheduler job also captures the end-of-day snapshot
+      lastWrittenSnapshotSigRef.current = null;
+    });
+  }, [user, loadingCloud, seeding, livePricesLoading, activeSets, cloudSnapshots]);
+
+  const activeSnapshots: PortfolioSnapshot[] = useMemo(() => {
+    const today = getTodaySnapshotDate();
+    const summary = computePortfolioSummary(activeSets, 'used', 'hybrid');
+    const round2 = (n: number) => Math.max(0, Math.round((Number(n) || 0) * 100) / 100);
+
+    const liveTodayPoint: PortfolioSnapshot = {
+      id: `live_${today}`,
+      date: today,
+      totalValueUsed: round2(summary.totalValueUsed),
+      totalValueSealed: round2(summary.totalValueSealed),
+      totalRetail: round2(summary.totalRetail),
+      totalCostBasis: round2(summary.totalCostBasis),
+      totalSets: Math.round(summary.totalSets),
+      uniqueSets: Math.round(summary.uniqueSets),
+      totalPieces: Math.round(summary.totalPieces),
+    };
+
+    if (!user) {
+      return activeSets.length > 0 ? [liveTodayPoint] : [];
+    }
+
+    if (cloudSnapshots.length === 0) {
+      return activeSets.length > 0 ? [liveTodayPoint] : [];
+    }
+
+    const hasToday = cloudSnapshots.some((s) => s.date === today);
+    if (!hasToday && activeSets.length > 0) {
+      return [...cloudSnapshots, liveTodayPoint].sort((a, b) => a.date.localeCompare(b.date));
+    }
+    return cloudSnapshots;
+  }, [user, cloudSnapshots, activeSets]);
+
   return {
     user,
     authReady,
@@ -813,6 +942,7 @@ export function useBrickVault() {
     authPopupError,
     sets: activeSets,
     bagLogs: activeBags,
+    snapshots: activeSnapshots,
     ensureSignedIn,
     handleSignOut,
     saveSet,

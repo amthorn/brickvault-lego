@@ -45,6 +45,7 @@ export function App() {
     authPopupError,
     sets,
     bagLogs,
+    snapshots,
     ensureSignedIn,
     handleSignOut,
     saveSet,
@@ -350,6 +351,7 @@ export function App() {
         {activeTab === 'analytics' && (
           <AnalyticsView
             sets={sets}
+            snapshots={snapshots}
             valMode={valMode}
             setValMode={setValMode}
             costMode={costMode}

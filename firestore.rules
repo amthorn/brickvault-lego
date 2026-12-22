@@ -22,6 +22,12 @@ rules_version = '2';
 //   sortOrder: int (0..1000), originalOz: number|null (0..500), bagOz: number|null (0..500),
 //   repackagedOz: number|null (0..500), startPage: string (<=64), note: string (<=300),
 //   createdAt: string (immutable, 1..40), updatedAt: string (1..40).
+// - Collection portfolio_snapshots (ID: {ownerId}_{YYYY-MM-DD}) -> fields:
+//   ownerId: string (required, immutable, 1..128), date: string (required, immutable, ^\d{4}-\d{2}-\d{2}$),
+//   totalValueUsed: number (0..100000000), totalValueSealed: number (0..100000000),
+//   totalRetail: number (0..100000000), totalCostBasis: number (0..100000000),
+//   totalSets: int (0..100000), uniqueSets: int (0..100000), totalPieces: int (0..100000000),
+//   createdAt: string (immutable, 1..40), updatedAt: string (1..40).
 //
 // Access Matrix:
 // - Collection lego_sets -> get/list: owner only (resource.data.ownerId == request.auth.uid);
@@ -35,6 +41,10 @@ rules_version = '2';
 // - Collection bag_entries -> get/list: owner only (resource.data.ownerId == request.auth.uid);
 //   create: authenticated owner with docId == uid + '_' + setNumber + '_' + entryKey && isValidBagEntry;
 //   update: owner only with immutable ownerId, setNumber, entryKey & createdAt && isValidBagEntry;
+//   delete: owner only.
+// - Collection portfolio_snapshots -> get/list: owner only (resource.data.ownerId == request.auth.uid);
+//   create: authenticated owner with docId == uid + '_' + date && isValidPortfolioSnapshot;
+//   update: owner only with immutable ownerId, date & createdAt && isValidPortfolioSnapshot;
 //   delete: owner only.
 
 service cloud.firestore {
@@ -160,6 +170,31 @@ service cloud.firestore {
         && data.updatedAt is string && data.updatedAt.size() > 0 && data.updatedAt.size() <= 40;
     }
 
+    function isValidPortfolioSnapshot(data) {
+      return hasRequiredFields(data, [
+          'ownerId', 'date', 'totalValueUsed', 'totalValueSealed',
+          'totalRetail', 'totalCostBasis', 'totalSets', 'uniqueSets',
+          'totalPieces', 'createdAt', 'updatedAt'
+        ])
+        && hasOnlyAllowedFields(data, [
+          'ownerId', 'date', 'totalValueUsed', 'totalValueSealed',
+          'totalRetail', 'totalCostBasis', 'totalSets', 'uniqueSets',
+          'totalPieces', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() > 0 && data.ownerId.size() <= 128
+        && data.date is string && data.date.size() == 10
+        && data.date.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.totalValueUsed is number && data.totalValueUsed >= 0 && data.totalValueUsed <= 100000000
+        && data.totalValueSealed is number && data.totalValueSealed >= 0 && data.totalValueSealed <= 100000000
+        && data.totalRetail is number && data.totalRetail >= 0 && data.totalRetail <= 100000000
+        && data.totalCostBasis is number && data.totalCostBasis >= 0 && data.totalCostBasis <= 100000000
+        && data.totalSets is int && data.totalSets >= 0 && data.totalSets <= 100000
+        && data.uniqueSets is int && data.uniqueSets >= 0 && data.uniqueSets <= 100000
+        && data.totalPieces is int && data.totalPieces >= 0 && data.totalPieces <= 100000000
+        && data.createdAt is string && data.createdAt.size() > 0 && data.createdAt.size() <= 40
+        && data.updatedAt is string && data.updatedAt.size() > 0 && data.updatedAt.size() <= 40;
+    }
+
     match /lego_sets/{docId} {
       allow get, list: if isDocOwner();
       allow create: if isAuthenticated()
@@ -193,6 +228,18 @@ service cloud.firestore {
       allow update: if isDocOwner()
         && areImmutableFieldsUnchanged(['ownerId', 'setNumber', 'entryKey', 'createdAt'])
         && isValidBagEntry(request.resource.data);
+      allow delete: if isDocOwner();
+    }
+
+    match /portfolio_snapshots/{docId} {
+      allow get, list: if isDocOwner();
+      allow create: if isAuthenticated()
+        && request.resource.data.ownerId == request.auth.uid
+        && docId == request.auth.uid + '_' + request.resource.data.date
+        && isValidPortfolioSnapshot(request.resource.data);
+      allow update: if isDocOwner()
+        && areImmutableFieldsUnchanged(['ownerId', 'date', 'createdAt'])
+        && isValidPortfolioSnapshot(request.resource.data);
       allow delete: if isDocOwner();
     }
 
