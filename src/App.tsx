@@ -131,6 +131,27 @@ export function App() {
   const handleScanResolved = (result: ScanLookupResult) => {
     setScannerOpen(false);
     setPendingUpcoming(null);
+
+    const normalizeSetKey = (setNum: string) =>
+      String(setNum || '')
+        .trim()
+        .toLowerCase()
+        .replace(/-\d+$/, '');
+
+    const scannedRaw = result.metadata?.setNumber || result.setNumber || '';
+    const scannedKey = normalizeSetKey(scannedRaw);
+    const existingSet = scannedKey
+      ? sets.find((s) => normalizeSetKey(s.setNumber) === scannedKey)
+      : undefined;
+
+    if (existingSet) {
+      setPendingScan(null);
+      setEditingSet(undefined);
+      setSelectedSet(existingSet);
+      showToast(`Opened ${existingSet.name} from your vault`);
+      return;
+    }
+
     setPendingScan(result);
     setEditingSet(null);
   };
