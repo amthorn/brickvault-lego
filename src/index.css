@@ -1129,6 +1129,7 @@ textarea {
 .sheet-body {
   padding: 16px 18px calc(var(--safe-bottom) + 22px);
   overflow-y: auto;
+  overflow-x: hidden;
   -webkit-overflow-scrolling: touch;
 }
 
@@ -1153,14 +1154,14 @@ textarea {
 
 .price-compare-grid {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 9px;
   margin-bottom: 14px;
 }
 
 @media (min-width: 460px) {
   .price-compare-grid {
-    grid-template-columns: repeat(4, 1fr);
+    grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 }
 
@@ -1169,6 +1170,7 @@ textarea {
   border: 1px solid var(--border);
   border-radius: 12px;
   padding: 10px 11px;
+  min-width: 0;
 }
 
 .price-box-lbl {
@@ -1187,7 +1189,7 @@ textarea {
 
 .spec-grid {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
   background: var(--surface);
   border: 1px solid var(--border);
@@ -1209,20 +1211,26 @@ textarea {
 /* Forms */
 .form-grid {
   display: grid;
-  grid-template-columns: 1fr;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
+  width: 100%;
+  min-width: 0;
 }
 
 .form-row-2 {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
+  width: 100%;
+  min-width: 0;
 }
 
 .field {
   display: flex;
   flex-direction: column;
   gap: 5px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .field label {
@@ -1235,12 +1243,29 @@ textarea {
 .field select,
 .field textarea {
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
   padding: 11px 12px;
   border-radius: 12px;
   border: 1px solid var(--border-strong);
   background: var(--surface);
   font-size: 15px;
   outline: none;
+}
+
+.field input[type='date'] {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 44px;
+  -webkit-appearance: none;
+  appearance: none;
+  text-align: left;
+}
+
+.field input[type='date']::-webkit-date-and-time-value {
+  text-align: left;
 }
 
 .field input:focus,
